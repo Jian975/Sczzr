@@ -1,4 +1,4 @@
-// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2)
+// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2), Lydia Barriga (sprint 3)
 // CSCI 251 - Secure Distributed Messenger
 //
 // Program.cs - Entry point. Sets up the server/client, wires up events,
@@ -28,6 +28,7 @@ internal class Program
 
 	// this wasn't in the original code, but I added it to make the peer discovery work:
 	private static PeerDiscovery? _peerDiscovery;
+	private static MessageHistory? _messageHistory;
 	
 	/// <summary>
 	///     Main method. Handles startup, commands, and shutdown.
@@ -43,7 +44,7 @@ internal class Program
 		_client = new Client();
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
-
+		_messageHistory = new MessageHistory();
 
 		// TODO: Subscribe to events so you know when things happen.
 		// For example:
@@ -243,6 +244,9 @@ internal class Program
 					case CommandType.Quit:
 						running = false;
 						break;
+					case CommandType.History:
+						HandleHistory();
+						break;
 					case CommandType.Help:
 						_consoleUI.ShowHelp();
 						break;
@@ -324,6 +328,14 @@ internal class Program
 	private static void HandleListen(string[] args)
 	{
 		_server!.Start(int.Parse(args[0]));
+	}
+
+	/// <summary>
+	///     view past messages.
+	/// </summary>
+	private static void HandleHistory()
+	{
+		_messageHistory.ShowHistory();
 	}
 
 	/// <summary>
