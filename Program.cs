@@ -33,7 +33,7 @@ internal class Program
 
 	private static ReconnectionPolicy? _reconnectionPolicy;
 
-	private static MessageHistory? _messageHistory;
+	//private static MessageHistory? _messageHistory;
 	
 	/// <summary>
 	///     Main method. Handles startup, commands, and shutdown.
@@ -51,7 +51,7 @@ internal class Program
 		_peerDiscovery = new PeerDiscovery();
 		_heartbeatMonitor = new HeartbeatMonitor();
 		_reconnectionPolicy = new ReconnectionPolicy(_client);
-		_messageHistory = new MessageHistory();
+		//_messageHistory = new MessageHistory();
 
 		// TODO: Subscribe to events so you know when things happen.
 		// For example:
@@ -199,10 +199,9 @@ internal class Program
 		{
 			_reconnectionPolicy.ResetAttempts(peer.Id);
 		};
-		_peerDiscovery!.OnPeerLost += peer => 
+		_peerDiscovery!.OnPeerLost += async peer => 
 		{
-			_peerDiscovery.
-			_reconnectionPolicy.TryReconnect(peer);
+			await _reconnectionPolicy.TryReconnect(peer);
 		};
 
 		// In Sprint 1, the server is a pure relay: when it receives a message,
@@ -374,7 +373,7 @@ internal class Program
 	/// </summary>
 	private static void HandleHistory()
 	{
-		_messageHistory.ShowHistory();
+		//_messageHistory.ShowHistory();
 	}
 
 	/// <summary>
