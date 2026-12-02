@@ -28,7 +28,10 @@ internal class Program
 
 	// this wasn't in the original code, but I added it to make the peer discovery work:
 	private static PeerDiscovery? _peerDiscovery;
+
 	private static MessageHistory? _messageHistory;
+
+	private static HeartbeatMonitor? _heartbeatMonitor;
 	
 	/// <summary>
 	///     Main method. Handles startup, commands, and shutdown.
@@ -44,6 +47,7 @@ internal class Program
 		_client = new Client();
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
+		_heartbeatMonitor = new HeartbeatMonitor();
 		_messageHistory = new MessageHistory();
 
 		// TODO: Subscribe to events so you know when things happen.
@@ -166,6 +170,10 @@ internal class Program
 		_client!.OnConnected += endpoint => _consoleUI.DisplaySystem($"Connected to server: {endpoint}");
 		_client!.OnDisconnected += endpoint => _consoleUI.DisplaySystem($"Disconnected from server: {endpoint}");
 		_client!.OnMessageReceived += message => _consoleUI.DisplayMessage(message);
+
+		// Heartbeat
+		_heartbeatMonitor!.OnConnectionFailed += endpoint => {_peerDiscovery.RemovePeer(endpoint)};
+
 		// In Sprint 1, the server is a pure relay: when it receives a message,
 		// broadcast it to every connected client with Broadcast(message). Starting
 		// in Sprint 2 (chat rooms) and Sprint 3 (direct peer messages), you won't
