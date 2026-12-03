@@ -490,11 +490,30 @@ public class Client
 	/// </summary>
 	public void Disconnect()
 	{
+		// Disconnect all outgoing peers
+		foreach (var peer in _peerConnections.Values)
+		{
+			peer.Disconnect();
+		}
+
+		_peerConnections.Clear();
+
+		// Stop accepting incoming connections
+		_server?.Stop();
+		_server = null;
+
+		// Clear peer information
+		_incomingPeers.Clear();
+		_peerPublicKeys?.Clear();
+		_sessionKeys?.Clear();
+
+		// Close this client's own connection, if any
 		_cancellationTokenSource?.Cancel();
-		_cancellationTokenSource = null;
 		_stream?.Close();
-		_stream = null;
 		_client?.Close();
+
+		_cancellationTokenSource = null;
+		_stream = null;
 		_client = null;
 	}
 
