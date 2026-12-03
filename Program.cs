@@ -182,11 +182,7 @@ internal class Program
 	/// </summary>
 	private static async Task HandleConnect(string[] args)
 	{
-		await _client!.ConnectToPeerAsync(
-			_client._username,
-			args[0],
-			int.Parse(args[1])
-		);
+		await _client!.ConnectToPeerAsync(args[0], int.Parse(args[1]));
 	}
 
 	/// <summary>
