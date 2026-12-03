@@ -513,7 +513,7 @@ public class Client
 	public void StartListening(int port)
 	{
 		InitializeSecurity();
-		
+
 		if (_server is {IsListening: true})
 			return;
 
@@ -540,15 +540,14 @@ public class Client
 			$"{_username} is listening on port {port}");
 	}
 
-	public async Task<bool> ConnectToPeerAsync(
-		string username, string host, int port)
+	public async Task<bool> ConnectToPeerAsync(string username, string host, int port)
 	{
 		if (_peerConnections.ContainsKey(username))
 			return true;
 
 		var peer = new Client
 		{
-			_username = _username
+			_username = username
 		};
 
 		peer.OnMessageReceived += message => { OnMessageReceived?.Invoke(message); };
@@ -649,6 +648,19 @@ public class Client
 			$"Peer {username} is not connected.");
 	}
 
+	public void CreateRoom(string roomName)
+	{
+		if (string.IsNullOrWhiteSpace(roomName))
+			return;
+
+		_peerRooms.TryAdd(
+			roomName,
+			new ConcurrentDictionary<string, byte>()
+		);
+
+		JoinRoom(roomName);
+	}
+
 	public void JoinRoom(string roomName)
 	{
 		var members = _peerRooms.GetOrAdd(
@@ -657,6 +669,35 @@ public class Client
 		);
 
 		members.TryAdd(_username, 0);
+	}
+
+	public void LeaveRoom(string roomName)
+	{
+		if (_peerRooms.TryGetValue(roomName, out var members))
+		{
+			members.TryRemove(_username, out _);
+		}
+	}
+
+	public List<string> GetRooms()
+	{
+		return _peerRooms.Keys.ToList();
+	}
+
+	public string GetRoomMembers(string roomName)
+	{
+		if (_peerRooms.TryGetValue(roomName, out var members))
+		{
+			return string.Join(", ", members.Keys);
+		}
+
+		return string.Empty;
+	}
+
+	public bool IsRoomMember(string username, string roomName)
+	{
+		return _peerRooms.TryGetValue(roomName, out var members)
+		       && members.ContainsKey(username);
 	}
 
 	private void InitializeSecurity()
