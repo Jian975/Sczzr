@@ -110,7 +110,14 @@ public class Client
 			// Save the endpoint string
 			_serverEndpoint = _client.Client.RemoteEndPoint?.ToString() ?? $"{host}:{port}";
 
-			InitializeSecurity();
+			_keyExchange = new KeyExchange();
+			_publicKey = _keyExchange.GetPublicKey();
+			_privateKey = _keyExchange.GetPrivateKey();
+			//get private key bytes
+			_rsa = RSA.Create(2048);
+			_rsa.ImportRSAPublicKey(_publicKey, out _);
+			_rsa.ImportRSAPrivateKey(_privateKey, out _);
+			_messageSigner = new MessageSigner(_rsa); //create message signer with the RSA instance
 
 			OnConnected?.Invoke(_serverEndpoint);
 
@@ -512,9 +519,7 @@ public class Client
 
 	public void StartListening(int port)
 	{
-		InitializeSecurity();
-		
-		if (_server is {IsListening: true})
+		if (_server != null && _server.IsListening)
 			return;
 
 		_server = new Server();
@@ -657,23 +662,5 @@ public class Client
 		);
 
 		members.TryAdd(_username, 0);
-	}
-
-	private void InitializeSecurity()
-	{
-		if (_publicKey != null)
-			return;
-
-		_keyExchange = new KeyExchange();
-
-		_publicKey = _keyExchange.GetPublicKey();
-		_privateKey = _keyExchange.GetPrivateKey();
-
-		_rsa = RSA.Create(2048);
-
-		_rsa.ImportRSAPublicKey(_publicKey, out _);
-		_rsa.ImportRSAPrivateKey(_privateKey, out _);
-
-		_messageSigner = new MessageSigner(_rsa);
 	}
 }
