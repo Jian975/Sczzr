@@ -73,10 +73,6 @@ public class Client
 	public int PeerCount =>
 		_peerConnections.Count + _incomingPeers.Count;
 
-	private readonly ConcurrentDictionary<
-			string, ConcurrentDictionary<string, byte>>
-		_peerRooms = new();
-
 	/// <summary>
 	///     If the connection is successful, it initializes the network stream,
 	///     saves the server endpoint, fires the OnConnected event,
@@ -452,27 +448,34 @@ public class Client
 	/// <summary>
 	///     Sends a message to the users in a chat room by the room's name.
 	/// </summary>
-	public Task SendToRoom(
-		string roomName, Message message)
+	public async Task SendToRoom(string roomName, Message message)
 	{
-		if (!_peerRooms.TryGetValue(
-			    roomName, out var members))
+		if (IsConnected)
 		{
-			Console.WriteLine("Room does not exist.");
-			return Task.CompletedTask;
-		}
-
-		message.RoomName = roomName;
-
-		foreach (var username in members.Keys)
-		{
-			if (username != _username)
+			var getRoomMembersMessage = new Message
 			{
-				SendToPeer(username, message);
+				Type = MessageType.Instruction,
+				Content = "list room members",
+				Sender = _username,
+				RoomName = roomName
+			}; // build a message to retrieve the members of the room
+			_userListReceived = false;
+			message.RoomName = roomName;
+
+			Send(getRoomMembersMessage);
+
+			while (!_userListReceived) // vvv wait until the member list is received
+			{
+				await Task.Delay(10);
+			}
+
+			var usernames = _roomMembers![roomName];
+
+			foreach (var user in usernames) // vvv sends the message to each user in the room individually
+			{
+				SendTo(user, message);
 			}
 		}
-
-		return Task.CompletedTask;
 	}
 
 	// TODO: figure out a better solution
@@ -633,15 +636,5 @@ public class Client
 
 		Console.WriteLine(
 			$"Peer {username} is not connected.");
-	}
-
-	public void JoinRoom(string roomName)
-	{
-		var members = _peerRooms.GetOrAdd(
-			roomName,
-			_ => new ConcurrentDictionary<string, byte>()
-		);
-
-		members.TryAdd(_username, 0);
 	}
 }
