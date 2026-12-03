@@ -79,7 +79,7 @@ public class ReconnectionPolicy
 	///                                                     - Invoke OnReconnectFailed
 	///                                                     - Return false
 	/// </summary>
-	public async Task<bool> TryReconnect(PeerInfo peer)
+	public async Task<bool> TryReconnect(Peer peer)
 	{
 		int currentAttempt = GetAttemptCount(peer.Id);
 		while(currentAttempt < MaxAttempts)
