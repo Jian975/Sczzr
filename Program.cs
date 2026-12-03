@@ -1,4 +1,4 @@
-// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2), Jackson Welde (sprint 3)
+// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2)
 // CSCI 251 - Secure Distributed Messenger
 //
 // Program.cs - Entry point. Sets up the server/client, wires up events,
@@ -19,6 +19,8 @@ namespace SecureMessenger;
 
 internal class Program
 {
+	private static Server? _server;
+
 	private static Client? _client;
 	// private static ConsoleUI? _ui;
 
@@ -26,7 +28,7 @@ internal class Program
 
 	// this wasn't in the original code, but I added it to make the peer discovery work:
 	private static PeerDiscovery? _peerDiscovery;
-
+	
 	/// <summary>
 	///     Main method. Handles startup, commands, and shutdown.
 	/// </summary>
@@ -37,25 +39,132 @@ internal class Program
 
 		// TODO: Create your Server, Client, and ConsoleUI instances
 
+		_server = new Server();
 		_client = new Client();
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
 
-		_client._username = "User";
 
-		// Display connection events
-		_client.OnConnected += peer =>
-			_consoleUI.DisplaySystem($"Connected to peer: {peer}");
-
-		_client.OnDisconnected += peer =>
-			_consoleUI.DisplaySystem($"Disconnected from peer: {peer}");
-
-		// Display incoming messages
-		_client.OnMessageReceived += message =>
+		// TODO: Subscribe to events so you know when things happen.
+		// For example:
+		//   _server.OnClientConnected += (endpoint) => { ... };
+		//   _server.OnMessageReceived += (endpoint, message) => { /* relay it */ };
+		//   _client.OnMessageReceived += (message) => { /* display it */ };
+		_server!.OnClientConnected += endpoint => { _consoleUI.DisplaySystem($"Client connected: {endpoint}"); };
+		_server!.OnClientDisconnected += endpoint =>
+		{
+			_consoleUI.DisplaySystem($"Client disconnected: {endpoint}");
+			_server!.RemoveUsername(endpoint);
+		};
+		_server!.OnMessageReceived += (endpoint, message) =>
+		{
 			_consoleUI.DisplayMessage(message);
+			if (message.Type == MessageType.KeyExchange)
+			{
+				// Add the public key to the server's list of known public keys
+				_server!.AddPublicKey(message.Sender, message.PublicKey!);
+				// Add the username to the server's list of known usernames and endpoints
+				_server!.AddUsername(message.Sender, endpoint);
+				// Broadcast the list of public keys to all clients
+				_server!.BroadcastPublicKeys();
+			}
+			else if (message.Type == MessageType.SessionKey)
+			{
+				//Forward the session key to the intended recipient
+				if (message.TargetPeerId == null || message.TargetPeerId == "" ||
+				    _server!.GetEndpointByUsername(message.TargetPeerId!) == null)
+				{
+					_consoleUI.DisplaySystem($"SessionKey message TargetPeerId missing or unknown: {message}");
+					return;
+				}
 
-		Console.WriteLine("Type /help for available commands");
-		Console.WriteLine();
+				_server!.SendTo(_server!.GetEndpointByUsername(message.TargetPeerId!)!, message);
+			}
+			else if (message.Type == MessageType.Instruction)
+			{
+				// Handle room creation, joining, leaving, and listing commands
+				switch (message.Content)
+				{
+					case "create":
+						_server!.CreateRoom(message.RoomName!);
+						break;
+					case "join":
+						_server!.AddToRoom(message.Sender, message.RoomName!);
+						break;
+					case "leave":
+						bool removed = _server!.RemoveFromRoom(message.Sender, message.RoomName!);
+						if (!removed)
+						{
+							_consoleUI.DisplaySystem($"{message.RoomName} does not exist or user {message.Sender} is not a member of room {message.RoomName}");
+						}
+						break;
+					case "list rooms":
+						var rooms = _server!.ListRooms();
+						var roomListMessage = new Message
+						{
+							Sender = "Server",
+							Content = string.Join(", ", rooms),
+							Type = MessageType.Text,
+							Timestamp = DateTime.Now,
+							Request = "list rooms"
+						};
+						_server!.SendTo(endpoint, roomListMessage);
+						break;
+					case "list room members":
+						var members = _server!.GetRoomMembers(message.RoomName!);
+						var memberListMessage = new Message
+						{
+							Sender = "Server",
+							Content = members,
+							Type = MessageType.Text,
+							Timestamp = DateTime.Now,
+							RoomName = message.RoomName,
+							Request = "list room members"
+						};
+						_server!.SendTo(endpoint, memberListMessage);
+						break;
+					case "list all users":
+						var allUsers = _server!.GetAllUsers();
+						var allUsersMessage = new Message
+						{
+							Sender = "Server",
+							Content = allUsers,
+							Type = MessageType.Text,
+							Timestamp = DateTime.Now,
+							Request = "list all users"
+						};
+						_server!.SendTo(endpoint, allUsersMessage);
+						break;
+					default:
+						_consoleUI.DisplaySystem($"Unknown instruction: {message.Content}");
+						break;
+				}
+			}
+			else if (message.Type == MessageType.Text && !string.IsNullOrEmpty(message.TargetPeerId))
+			{
+				if (!string.IsNullOrEmpty(message.RoomName) &&
+				    (!_server!.IsRoomMember(message.Sender, message.RoomName) ||
+				     !_server.IsRoomMember(message.TargetPeerId, message.RoomName)))
+				{
+					_consoleUI.DisplaySystem(
+						$"Rejected room message from {message.Sender} to {message.TargetPeerId}: not a room member");
+					return;
+				}
+
+				var recipientEndpoint = _server!.GetEndpointByUsername(message.TargetPeerId);
+				if (recipientEndpoint != null)
+				{
+					_server.SendTo(recipientEndpoint, message);
+				}
+			}
+			else
+			{
+				_server!.Broadcast(message);
+			}
+		};
+		_client!.OnConnected += endpoint => _consoleUI.DisplaySystem($"Connected to server: {endpoint}");
+		_client!.OnDisconnected += endpoint => _consoleUI.DisplaySystem($"Disconnected from server: {endpoint}");
+		_client!.OnMessageReceived += message => _consoleUI.DisplayMessage(message);
 		// In Sprint 1, the server is a pure relay: when it receives a message,
 		// broadcast it to every connected client with Broadcast(message). Starting
 		// in Sprint 2 (chat rooms) and Sprint 3 (direct peer messages), you won't
@@ -96,17 +205,30 @@ internal class Program
 				switch (inputCmd.CommandType)
 				{
 					case CommandType.Connect:
-						await HandleConnect(inputCmd.Args!);
-						break;
+						if (_client!.IsConnected)
+						{
+							Console.WriteLine("Already connected to a server.");
+						}
+						else
+						{
+							await HandleConnect(inputCmd.Args!);
+						}
 
+						break;
 					case CommandType.Listen:
-						HandleListen(inputCmd.Args!);
-						break;
+						if (_server!.IsListening)
+						{
+							Console.WriteLine("Server is already listening.");
+						}
+						else
+						{
+							HandleListen(inputCmd.Args!);
+						}
 
+						break;
 					case CommandType.Peers:
 						HandlePeers();
 						break;
-
 					case CommandType.Username:
 						if (inputCmd.Args![0] == "Server")
 						{
@@ -114,65 +236,76 @@ internal class Program
 						}
 						else
 						{
-							_client!._username = inputCmd.Args[0].Trim();
+							_client!._username = inputCmd.Args![0].Trim();
 						}
 
 						break;
-
 					case CommandType.Quit:
 						running = false;
 						break;
-
 					case CommandType.Help:
-						_consoleUI!.ShowHelp();
+						_consoleUI.ShowHelp();
 						break;
-
 					case CommandType.Create:
 						CreateRoom(inputCmd.Args![0]);
 						break;
-
 					case CommandType.Join:
-						JoinRoom(inputCmd.Args![0]);
+						AddToRoom(inputCmd.Args![0], _client.getAddress());
 						break;
-
 					case CommandType.Leave:
-						LeaveRoom(inputCmd.Args![0]);
+						RemoveFromRoom(inputCmd.Args![0], _client.getAddress()); // Handle leave command
 						break;
-
 					case CommandType.Rooms:
 						ListRooms();
 						break;
-
 					case CommandType.RoomMembers:
 						ListMembers(inputCmd.Args![0]);
 						break;
-
 					case CommandType.MessageRoom:
-						SendToRoom(inputCmd.Args![0], inputCmd.Args![1]);
-						break;
+						if (_client!.IsConnected)
+						{
+							SendToRoom(inputCmd.Args![0], inputCmd.Args![1]);
+						}
+						else
+						{
+							Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
+						}
 
+						break;
 					case CommandType.Unknown:
 					default:
-						Console.WriteLine(
-							"Unknown command. Type /help for available commands.");
+						Console.WriteLine("Unknown command. Type /help for available commands.");
 						break;
 				}
 			}
 			else
 			{
-				Broadcast(new Message
+				// send as a chat message
+				if (_client!.IsConnected)
 				{
-					Content = input,
-					Sender = _client!._username,
-					Type = MessageType.Text,
-					Timestamp = DateTime.Now
-				});
+					Broadcast(new Message
+					{
+						Content = input, Sender = _client!._username, Type = MessageType.Text, Timestamp = DateTime.Now
+					});
+				}
+				else
+				{
+					Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
+				}
 			}
 			// Placeholder - replace with your ParseCommand logic
 		}
 
-		// Clean shutdown - disconnect the client
-		_client!.Disconnect();
+		// Clean shutdown - stop the server, disconnect the client
+		if (_server!.IsListening)
+		{
+			_server.Stop();
+		}
+
+		if (_client!.IsConnected)
+		{
+			_client.Disconnect();
+		}
 
 		_consoleUI.DisplaySystem("Goodbye!");
 	}
@@ -182,7 +315,7 @@ internal class Program
 	/// </summary>
 	private static async Task HandleConnect(string[] args)
 	{
-		await _client!.ConnectToPeerAsync(args[0], int.Parse(args[1]));
+		await _client!.ConnectAsync(args[0], int.Parse(args[1]));
 	}
 
 	/// <summary>
@@ -190,12 +323,7 @@ internal class Program
 	/// </summary>
 	private static void HandleListen(string[] args)
 	{
-		int port = int.Parse(args[0]);
-
-		_client!.StartListening(port);
-
-		_consoleUI!.DisplaySystem(
-			$"Listening for peers on port {port}");
+		_server!.Start(int.Parse(args[0]));
 	}
 
 	/// <summary>
@@ -203,11 +331,20 @@ internal class Program
 	/// </summary>
 	private static void HandlePeers()
 	{
-		Console.WriteLine(
-			$"Connected peers: {_client!.PeerCount}");
+		var peers = _peerDiscovery!.GetKnownPeers().ToList(); // gets peers list
 
-		Console.WriteLine(
-			$"Listening: {_client.IsPeerListening}");
+		// vvv prints all peers, or a message if none exist
+		if (peers.Count == 0)
+		{
+			Console.WriteLine("No known peers.");
+		}
+		else
+		{
+			foreach (var peer in peers)
+			{
+				Console.WriteLine(peer.Id);
+			}
+		}
 	}
 
 	/// <summary>
@@ -226,33 +363,59 @@ internal class Program
 	/// </summary>
 	private static void CreateRoom(string roomName)
 	{
-		_client!.CreateRoom(roomName);
+		_client!.Send(new Message
+		{
+			Content = "create", Sender = _client!._username, Type = MessageType.Instruction, Timestamp = DateTime.Now,
+			RoomName = roomName
+		});
 	}
 
-	private static void JoinRoom(string roomName)
+	/// <summary>
+	///     Adds a new user to a chat room.
+	/// </summary>
+	private static void AddToRoom(string roomName, string endpoint)
 	{
-		_client!.JoinRoom(roomName);
+		_client!.Send(new Message
+		{
+			Content = "join", Sender = _client!._username, Type = MessageType.Instruction, Timestamp = DateTime.Now,
+			RoomName = roomName
+		});
 	}
 
-	private static void LeaveRoom(string roomName)
+	/// <summary>
+	///     Removes a user from a chat room.
+	/// </summary>
+	private static void RemoveFromRoom(string roomName, string endpoint)
 	{
-		_client!.LeaveRoom(roomName);
+		_client!.Send(new Message
+		{
+			Content = "leave", Sender = _client!._username, Type = MessageType.Instruction, Timestamp = DateTime.Now,
+			RoomName = roomName
+		});
 	}
 
+	/// <summary>
+	///     Lists all active chat rooms.
+	/// </summary>
 	private static void ListRooms()
 	{
-		foreach (var room in _client!.GetRooms())
+		_client!.Send(new Message
 		{
-			Console.WriteLine(room);
-		}
+			Content = "list rooms", Sender = _client!._username, Type = MessageType.Instruction,
+			Timestamp = DateTime.Now
+		});
 	}
 
+	/// <summary>
+	///     Lists all members in a chat room.
+	/// </summary>
 	private static void ListMembers(string roomName)
 	{
-		foreach (var member in _client!.GetRoomMembers(roomName))
+		_client!.Send(new Message
 		{
-			Console.WriteLine(member);
-		}
+			Content = "list room members", Sender = _client!._username, Type = MessageType.Instruction,
+			Timestamp = DateTime.Now, RoomName = roomName
+		});
 	}
 
 	/// <summary>
@@ -273,6 +436,13 @@ internal class Program
 	/// </summary>
 	private static void Broadcast(Message message)
 	{
-		_client!.Broadcast(message);
+		if (_client!.IsConnected)
+		{
+			_client.Broadcast(message);
+		}
+		else
+		{
+			Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
+		}
 	}
 }
