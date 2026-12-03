@@ -1,4 +1,4 @@
-// [Athena Ching (sprint 1, sprint 2)], Jackson Welde (sprint 3)
+// [Athena Ching (sprint 1, sprint 2)]
 // CSCI 251 - Secure Distributed Messenger
 //
 // Client.cs - Connects to a server and handles sending/receiving messages.
@@ -54,25 +54,6 @@ public class Client
 	public event Action<string>? OnDisconnected;
 	public event Action<Message>? OnMessageReceived;
 
-	// server that accepts incoming peer connections
-	private Server? _server;
-
-	// outgoing connections: username, Client instance
-	private readonly ConcurrentDictionary<string, Client>
-		_peerConnections = new();
-
-	// incoming connections: username, endpoint
-	private readonly ConcurrentDictionary<string, string>
-		_incomingPeers = new();
-
-	// lock for connections
-	private readonly object _peerLock = new();
-
-	public bool IsPeerListening => _server?.IsListening ?? false;
-
-	public int PeerCount =>
-		_peerConnections.Count + _incomingPeers.Count;
-
 	/// <summary>
 	///     If the connection is successful, it initializes the network stream,
 	///     saves the server endpoint, fires the OnConnected event,
@@ -114,7 +95,7 @@ public class Client
 			_rsa.ImportRSAPublicKey(_publicKey, out _);
 			_rsa.ImportRSAPrivateKey(_privateKey, out _);
 			_messageSigner = new MessageSigner(_rsa); //create message signer with the RSA instance
-
+			
 			OnConnected?.Invoke(_serverEndpoint);
 
 			//send public key to server
@@ -395,7 +376,7 @@ public class Client
 				}
 
 				_aesEncryption = new AesEncryption(sessionKey);
-
+				
 				var (prefix, payload) = MessageUtils.MessageToBytes(message); // vvv convert the message to bytes
 				var encryptedPayload = _aesEncryption!.Encrypt(Encoding.UTF8.GetString(payload)); // encrypt the message
 				var signature = _messageSigner!.SignData(encryptedPayload); // sign the message
@@ -456,7 +437,7 @@ public class Client
 			}
 		}
 	}
-
+	
 	/// <summary>
 	///     Sends a message to the users in a chat room by the room's name.
 	/// </summary>
@@ -511,142 +492,5 @@ public class Client
 		_stream = null;
 		_client?.Close();
 		_client = null;
-	}
-
-	public void StartListening(int port)
-	{
-		if (_server != null && _server.IsListening)
-			return;
-
-		_server = new Server();
-
-		// Handle messages received from incoming peers
-		_server.OnMessageReceived += HandleIncomingMessage;
-
-		// Handle disconnections
-		_server.OnClientDisconnected += endpoint =>
-		{
-			var peer = _incomingPeers.FirstOrDefault(x => x.Value == endpoint);
-
-			if (!string.IsNullOrEmpty(peer.Key))
-			{
-				_incomingPeers.TryRemove(peer.Key, out _);
-				OnDisconnected?.Invoke(peer.Key);
-			}
-		};
-
-		_server.Start(port);
-
-		Console.WriteLine(
-			$"{_username} is listening on port {port}");
-	}
-
-	public async Task<bool> ConnectToPeerAsync(
-		string username, string host, int port)
-	{
-		if (_peerConnections.ContainsKey(username))
-			return true;
-
-		var peer = new Client
-		{
-			_username = _username
-		};
-
-		peer.OnMessageReceived += message => { OnMessageReceived?.Invoke(message); };
-
-		peer.OnDisconnected += endpoint =>
-		{
-			_peerConnections.TryRemove(username, out _);
-			OnDisconnected?.Invoke(username);
-		};
-
-		var connected = await peer.ConnectAsync(host, port);
-
-		if (!connected)
-			return false;
-
-		_peerConnections[username] = peer;
-
-		OnConnected?.Invoke(username);
-
-		return true;
-	}
-
-	private void HandleIncomingMessage(
-		string endpoint, Message message)
-	{
-		// Register the incoming peer
-		if (!_incomingPeers.ContainsKey(message.Sender))
-		{
-			_incomingPeers[message.Sender] = endpoint;
-			OnConnected?.Invoke(message.Sender);
-		}
-
-		switch (message.Type)
-		{
-			case MessageType.KeyExchange:
-
-				// Store the peer's public key
-				if (message.PublicKey != null)
-				{
-					_server!.AddPublicKey(
-						message.Sender,
-						message.PublicKey);
-
-					_peerPublicKeys!.TryAdd(
-						message.Sender,
-						message.PublicKey);
-				}
-
-				// Respond with our own public key
-				var response = new Message
-				{
-					Type = MessageType.KeyExchange,
-					Sender = _username,
-					PublicKey = _publicKey,
-					Timestamp = DateTime.Now
-				};
-
-				_server!.SendTo(endpoint, response);
-
-				break;
-
-			case MessageType.Text:
-
-				// Forward received message to application
-				OnMessageReceived?.Invoke(message);
-
-				break;
-
-			default:
-
-				OnMessageReceived?.Invoke(message);
-
-				break;
-		}
-	}
-
-	public void SendToPeer(string username, Message message)
-	{
-		// Check for outgoing connection
-		if (_peerConnections.TryGetValue(
-			    username, out var peer))
-		{
-			peer.SendTo(username, message);
-			return;
-		}
-
-		// Check for incoming connection
-		if (_incomingPeers.TryGetValue(
-			    username, out var endpoint))
-		{
-			// TODO: Encrypt and sign using this peer's
-			// session key before sending.
-			_server!.SendTo(endpoint, message);
-			return;
-		}
-
-		Console.WriteLine(
-			$"Peer {username} is not connected.");
 	}
 }
