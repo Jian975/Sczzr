@@ -33,6 +33,8 @@ internal class Program
 
 	private static ReconnectionPolicy? _reconnectionPolicy;
 
+	private static Dictionary<string, Peer>? _peerDict;
+
 	//private static MessageHistory? _messageHistory;
 	
 	/// <summary>
@@ -51,6 +53,7 @@ internal class Program
 		_peerDiscovery = new PeerDiscovery();
 		_heartbeatMonitor = new HeartbeatMonitor();
 		_reconnectionPolicy = new ReconnectionPolicy(_client);
+		_peerDict = new Dictionary<string, Peer>();
 		//_messageHistory = new MessageHistory();
 
 		// TODO: Subscribe to events so you know when things happen.
@@ -197,11 +200,15 @@ internal class Program
 		};
 		_peerDiscovery!.OnPeerDiscovered += peer => 
 		{
+			_peerDict[peer.Id] = new Peer();
+			_peerDict[peer.Id].Id = peer.Id;
+			_peerDict[peer.Id].Address = System.Net.IPAddress.Parse(peer.Address);
+			_peerDict[peer.Id].Port = peer.Port;
 			_reconnectionPolicy.ResetAttempts(peer.Id);
 		};
 		_peerDiscovery!.OnPeerLost += async peer => 
 		{
-			await _reconnectionPolicy.TryReconnect(peer);
+			await _reconnectionPolicy.TryReconnect(_peerDict[peer.Id]);
 		};
 
 		// In Sprint 1, the server is a pure relay: when it receives a message,
