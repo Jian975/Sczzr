@@ -430,31 +430,19 @@ public class Client
 	/// <summary>
 	///     Sends a message to all online users.
 	/// </summary>
-	public async Task Broadcast(Message message)
+	public Task Broadcast(Message message)
 	{
-		if (IsConnected)
+		var peers = _peerConnections.Keys
+			.Union(_incomingPeers.Keys)
+			.Distinct()
+			.ToList();
+
+		foreach (var username in peers)
 		{
-			var getUserListMessage = new Message
-			{
-				Type = MessageType.Instruction,
-				Content = "list all users",
-				Sender = _username
-			}; // building a message to get all users
-			_userListReceived = false;
-			Send(getUserListMessage);
-
-			while (!_userListReceived) // vvv wait until the member list is received 
-			{
-				await Task.Delay(10);
-			}
-
-			var usernames = _roomMembers!["all"];
-
-			foreach (var user in usernames) // vvv sends the message to each user in the room individually
-			{
-				SendTo(user, message);
-			}
+			SendToPeer(username, message);
 		}
+
+		return Task.CompletedTask;
 	}
 
 	/// <summary>
