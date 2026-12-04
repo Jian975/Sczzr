@@ -1,4 +1,4 @@
-// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2), Lydia Barriga (sprint 3)
+// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2), Lydia Barriga + Xuejian Sundvall(sprint 3)
 // CSCI 251 - Secure Distributed Messenger
 //
 // Program.cs - Entry point. Sets up the server/client, wires up events,
@@ -35,6 +35,7 @@ internal class Program
 	private static ReconnectionPolicy? _reconnectionPolicy;
 
 	private static Dictionary<string, Peer>? _peerDict;
+	private static readonly object _peerDictLock = new();
 
 	private TcpListener? _listener;
 
@@ -55,7 +56,7 @@ internal class Program
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
 		_heartbeatMonitor = new HeartbeatMonitor();
-		_reconnectionPolicy = new ReconnectionPolicy(_client);
+		_reconnectionPolicy = new ReconnectionPolicy();
 		_peerDict = new Dictionary<string, Peer>();
 		
 		//_messageHistory = new MessageHistory();
@@ -207,29 +208,26 @@ internal class Program
 		{
 			_peerDiscovery.RemovePeer(endpoint);
 		};
-		_peerDiscovery!.OnPeerDiscovered += peer => 
-		{
-			TcpClient client = await _listener.AcceptTcpClientAsync();
 
-			var newPeer = new Peer();
-			newPeer.Client = client;
-			newPeer.Stream = client.GetStream();
-			newPeer.IsConnected = true;
-			newPeer.Id = peer.Id;
-			newPeer.Address = System.Net.IPAddress.Parse(peer.Address);
-			newPeer.Port = peer.Port;
+		// Peer Discovery
+		// Takes in a peer info object and creates connections to that peer
+		_peerDiscovery!.OnPeerDiscovered += async peerInfo => {
+			var newPeer = new Peer(peerInfo, _peerDiscovery, _heartbeatMonitor);
+			newPeer.OnMessageReceived += (_, message) => _consoleUI.DisplayMessage(message);
+			newPeer.OnDisconnected += disconnectedPeer => _peerDiscovery.RemovePeer(disconnectedPeer.Id);
 
-			lock (_peerDictLock)
-				_peerDict.Add(peer.Id, newPeer);
+			lock (_peerDictLock) {
+				_peerDict!.TryAdd(newPeer.Id, newPeer);
+			}
 
-			// Start a receive loop for this peer
-			_ = Task.Run(() => ReceiveFromPeerAsync(newPeer));
-
-			_reconnectionPolicy.ResetAttempts(peer.Id);
+			await newPeer.ConnectAsync();
+			_reconnectionPolicy!.ResetAttempts(newPeer.Id);
 		};
-		_peerDiscovery!.OnPeerLost += async peer => 
-		{
-			await _reconnectionPolicy.TryReconnect(_peerDict[peer.Id]);
+
+		_peerDiscovery!.OnPeerLost += peerInfo => {
+			lock (_peerDictLock) {
+				_peerDict!.Remove(peerInfo.Id);
+			}
 		};
 
 		// In Sprint 1, the server is a pure relay: when it receives a message,

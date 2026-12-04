@@ -1,4 +1,4 @@
-// [Your Name Here]
+// Xuejian Sundvall
 // CSCI 251 - Secure Distributed Messenger
 //
 // SPRINT 3: P2P & Advanced Features
@@ -33,6 +33,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using SecureMessenger.Network;
 
 namespace SecureMessenger.Core;
 
@@ -48,6 +49,22 @@ namespace SecureMessenger.Core;
 /// </summary>
 public class Peer
 {
+	private CancellationTokenSource? _connectionCancellation;
+	private PeerDiscovery? _peerDiscovery;
+	private HeartbeatMonitor? _heartbeatMonitor;
+
+	public Peer(PeerInfo peerInfo, PeerDiscovery? peerDiscovery = null, HeartbeatMonitor? heartbeatMonitor = null)
+	{
+		Id = peerInfo.Id;
+		Port = peerInfo.Port;
+		Address = IPAddress.TryParse(peerInfo.Address, out IPAddress? address) ? address : null;
+		_peerDiscovery = peerDiscovery;
+		_heartbeatMonitor = heartbeatMonitor;
+	}
+
+	public event Action<Peer, Message>? OnMessageReceived;
+	public event Action<Peer>? OnDisconnected;
+
 	/// <summary>Unique identifier for this peer (first 8 chars of GUID)</summary>
 	public string Id { get; set; } = Guid.NewGuid().ToString()[..8];
 
@@ -84,6 +101,118 @@ public class Peer
 	public int ReconnectAttempts { get; set; }
 	public DateTime? LastReconnectAttempt { get; set; }
 
+    //Connect to this peer (creates tcpclient)
+	public async Task ConnectAsync() {
+		if (IsConnected) {
+			return;
+		}
+
+		//_connectionCancellation?.Dispose();
+		_connectionCancellation = new CancellationTokenSource();
+		var client = new TcpClient();
+
+		try {
+			await client.ConnectAsync(Address!, Port, _connectionCancellation.Token);
+			Client = client;
+			Stream = client.GetStream();
+			IsConnected = true;
+			_heartbeatMonitor?.StartMonitoring(Id);
+			_peerDiscovery!.RegisterPeer(PeerInfo.FromPeer(this));
+			Send(_peerDiscovery.BuildPeerListMessage());
+			_ = ReceiveLoopAsync(_connectionCancellation.Token);
+		}
+		catch {
+			client.Dispose();
+			_connectionCancellation.Dispose();
+			_connectionCancellation = null;
+			throw;
+		}
+	}
+
+    //Send message to this peer
+	public void Send(Message message)
+	{
+		if (IsConnected)
+		{
+			try
+			{
+				// Convert message to bytes, and build the 4-byte length prefix
+				var (prefix, payload) = MessageUtils.MessageToBytes(message);
+
+				// Write the length prefix and payload to the stream
+				Stream!.Write(prefix.Concat(payload).ToArray(), 0, prefix.Length + payload.Length);
+			}
+			catch (IOException)
+			{
+				Console.WriteLine("Connection to server lost");
+			}
+			catch (NullReferenceException)
+			{
+				Console.WriteLine("Null reference occurred while sending message");
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine(ex.Message);
+			}
+		}
+    }
+
+    //Recieve loop that runs in the background
+    //Receives messages from this peer
+	private async Task ReceiveLoopAsync(CancellationToken token)
+	{
+
+		try
+		{
+			while (IsConnected && !token.IsCancellationRequested)
+			{
+				byte[] prefix = await MessageUtils.ReadBytesAsync(Stream!, 4, token);
+				var length = MessageUtils.LengthBytesToLength(prefix);
+
+                if (!MessageUtils.IsValidMessageLength(length))
+				{
+					break;
+				}
+				var payload = await MessageUtils.ReadBytesAsync(Stream!, length, token);
+
+
+				Message message = MessageUtils.PayloadToMessage(payload);
+				LastSeen = DateTime.Now;
+
+				if (message.Type == MessageType.PeerList && Address is not null)
+				{
+					_peerDiscovery?.ProcessPeerListMessage(message, Address);
+				} else if (message.Type == MessageType.Heartbeat)
+				{
+					_heartbeatMonitor?.RecordHeartbeat(Id);
+				}
+
+				OnMessageReceived?.Invoke(this, message);
+			}
+		}
+		catch (OperationCanceledException) { 
+            //Normal shutdown
+        }
+		catch (IOException)
+		{
+			Console.WriteLine("Connection to server lost");
+		}
+		catch (SocketException ex)
+		{
+			Console.WriteLine(ex.Message);
+		}
+		finally
+		{
+			bool wasConnected = IsConnected;
+			Dispose();
+			_heartbeatMonitor?.StopMonitoring(Id);
+			if (wasConnected)
+			{
+				OnDisconnected?.Invoke(this);
+			}
+		}
+	}
+
 	public override string ToString()
 	{
 		var status = IsConnected ? "Connected" : "Disconnected";
@@ -97,28 +226,12 @@ public class Peer
 	public void Dispose()
 	{
 		IsConnected = false;
-		try
-		{
-			Reader?.Dispose();
-		}
-		catch { }
-
-		try
-		{
-			Writer?.Dispose();
-		}
-		catch { }
-
-		try
-		{
-			Stream?.Dispose();
-		}
-		catch { }
-
-		try
-		{
-			Client?.Dispose();
-		}
-		catch { }
+		_connectionCancellation?.Cancel();
+		Reader?.Dispose();
+		Writer?.Dispose();
+		Stream?.Dispose();
+		Client?.Dispose();
+		Stream = null;
+		Client = null;
 	}
 }
