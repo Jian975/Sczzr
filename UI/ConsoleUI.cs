@@ -1,4 +1,4 @@
-// Lydia Barriga (sprint 1), Xuejian Sundvall (sprint 2)
+// Lydia Barriga (sprint 1), Xuejian Sundvall (sprint 2), Lydia Barriga (sprint 3)
 // CSCI 251 - Secure Distributed Messenger
 //
 // ConsoleUI.cs - Handles command parsing and message display.
@@ -48,7 +48,7 @@ public class ConsoleUI
 	public void ShowHelp()
 	{
 		DisplaySystem(
-			"Hello! Here is a handy list of our commands:\n  /connect <ip> <port>  - Connect to a server\n  /listen <port>        - Start listening for connections\n  /peers                - Show connection status\n  /username <name>      - Change your username\n  /create <room>        - Creates a room\n  /join <room>          - Joins a room\n  /leave <room>         - Leaves a room\n  /rooms                - Shows rooms\n  /msg <room> <msg>	- Send a message to a room\n  /quit                 - Exit\n  /exit                 - Exit\n  /help                 - Show available commands");
+			"Hello! Here is a handy list of our commands:\n  /listen <port>        - Start listening for connections\n  /connect <ip> <port>  - Connect to a server\n  /username <name>      - Change your username\n  /create <room>        - Creates a room\n  /join <room>          - Joins a room\n  /leave <room>         - Leaves a room\n  /rooms                - List available rooms\n  /msg <room> <msg>	  - Send a message to a room\n  /msg <peer> <msg>	  - Send a direct message to a peer (outside any room)\n  /peers                - List known peers\n  /history              - View message history\n  /quit                 - Exit\n  /exit                 - Exit\n  /help                 - Show available commands");
 		// throw new NotImplementedException("Implement ShowHelp()");
 	}
 
@@ -107,6 +107,9 @@ public class ConsoleUI
 					break;
 				case "/peers":
 					res.CommandType = CommandType.Peers;
+					break;
+				case "/history":
+					res.CommandType = CommandType.History;
 					break;
 				case "/username":
 					if (parts.Length == 2)

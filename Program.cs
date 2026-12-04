@@ -1,4 +1,4 @@
-// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2)
+// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2), Lydia Barriga (sprint 3)
 // CSCI 251 - Secure Distributed Messenger
 //
 // Program.cs - Entry point. Sets up the server/client, wires up events,
@@ -14,6 +14,7 @@
 using SecureMessenger.Core;
 using SecureMessenger.Network;
 using SecureMessenger.UI;
+using System.Net.Sockets;
 
 namespace SecureMessenger;
 
@@ -28,6 +29,16 @@ internal class Program
 
 	// this wasn't in the original code, but I added it to make the peer discovery work:
 	private static PeerDiscovery? _peerDiscovery;
+
+	private static HeartbeatMonitor? _heartbeatMonitor;
+
+	private static ReconnectionPolicy? _reconnectionPolicy;
+
+	private static Dictionary<string, Peer>? _peerDict;
+
+	private TcpListener? _listener;
+
+	//private static MessageHistory? _messageHistory;
 	
 	/// <summary>
 	///     Main method. Handles startup, commands, and shutdown.
@@ -43,14 +54,23 @@ internal class Program
 		_client = new Client();
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
-
+		_heartbeatMonitor = new HeartbeatMonitor();
+		_reconnectionPolicy = new ReconnectionPolicy(_client);
+		_peerDict = new Dictionary<string, Peer>();
+		
+		//_messageHistory = new MessageHistory();
 
 		// TODO: Subscribe to events so you know when things happen.
 		// For example:
 		//   _server.OnClientConnected += (endpoint) => { ... };
 		//   _server.OnMessageReceived += (endpoint, message) => { /* relay it */ };
 		//   _client.OnMessageReceived += (message) => { /* display it */ };
-		_server!.OnClientConnected += endpoint => { _consoleUI.DisplaySystem($"Client connected: {endpoint}"); };
+
+		// Server
+		_server!.OnClientConnected += endpoint => 
+		{ 
+			_consoleUI.DisplaySystem($"Client connected: {endpoint}"); 
+		};
 		_server!.OnClientDisconnected += endpoint =>
 		{
 			_consoleUI.DisplaySystem($"Client disconnected: {endpoint}");
@@ -67,6 +87,11 @@ internal class Program
 				_server!.AddUsername(message.Sender, endpoint);
 				// Broadcast the list of public keys to all clients
 				_server!.BroadcastPublicKeys();
+
+				// Add PublicKey to Peer
+				_peerDict[endpoint].PublicKey = message.PublicKey!;
+				// Add username to Peer
+				_peerDict[endpoint].Name = message.Sender;
 			}
 			else if (message.Type == MessageType.SessionKey)
 			{
@@ -162,9 +187,51 @@ internal class Program
 				_server!.Broadcast(message);
 			}
 		};
-		_client!.OnConnected += endpoint => _consoleUI.DisplaySystem($"Connected to server: {endpoint}");
-		_client!.OnDisconnected += endpoint => _consoleUI.DisplaySystem($"Disconnected from server: {endpoint}");
-		_client!.OnMessageReceived += message => _consoleUI.DisplayMessage(message);
+		
+		// Client
+		_client!.OnConnected += endpoint => 
+		{
+			_consoleUI.DisplaySystem($"Connected to server: {endpoint}");
+		};
+		_client!.OnDisconnected += endpoint => 
+		{
+			_consoleUI.DisplaySystem($"Disconnected from server: {endpoint}");
+		};
+		_client!.OnMessageReceived += message => 
+		{
+			_consoleUI.DisplayMessage(message);
+		};
+
+		// Heartbeat
+		_heartbeatMonitor!.OnConnectionFailed += endpoint => 
+		{
+			_peerDiscovery.RemovePeer(endpoint);
+		};
+		_peerDiscovery!.OnPeerDiscovered += peer => 
+		{
+			TcpClient client = await _listener.AcceptTcpClientAsync();
+
+			var newPeer = new Peer();
+			newPeer.Client = client;
+			newPeer.Stream = client.GetStream();
+			newPeer.IsConnected = true;
+			newPeer.Id = peer.Id;
+			newPeer.Address = System.Net.IPAddress.Parse(peer.Address);
+			newPeer.Port = peer.Port;
+
+			lock (_peerDictLock)
+				_peerDict.Add(peer.Id, newPeer);
+
+			// Start a receive loop for this peer
+			_ = Task.Run(() => ReceiveFromPeerAsync(newPeer));
+
+			_reconnectionPolicy.ResetAttempts(peer.Id);
+		};
+		_peerDiscovery!.OnPeerLost += async peer => 
+		{
+			await _reconnectionPolicy.TryReconnect(_peerDict[peer.Id]);
+		};
+
 		// In Sprint 1, the server is a pure relay: when it receives a message,
 		// broadcast it to every connected client with Broadcast(message). Starting
 		// in Sprint 2 (chat rooms) and Sprint 3 (direct peer messages), you won't
@@ -242,6 +309,9 @@ internal class Program
 						break;
 					case CommandType.Quit:
 						running = false;
+						break;
+					case CommandType.History:
+						HandleHistory();
 						break;
 					case CommandType.Help:
 						_consoleUI.ShowHelp();
@@ -324,6 +394,14 @@ internal class Program
 	private static void HandleListen(string[] args)
 	{
 		_server!.Start(int.Parse(args[0]));
+	}
+
+	/// <summary>
+	///     view past messages.
+	/// </summary>
+	private static void HandleHistory()
+	{
+		//_messageHistory.ShowHistory();
 	}
 
 	/// <summary>
