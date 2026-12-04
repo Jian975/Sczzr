@@ -40,13 +40,6 @@ public class ReconnectionPolicy
 	private const int InitialDelayMs = 1000;
 	private const int MaxDelayMs = 30000;
 	private readonly ConcurrentDictionary<string, int> _attemptCount = new();
-	private readonly Client _client;
-
-	public ReconnectionPolicy(Client client)
-	{
-		_client = client;
-	}
-
 	public event Action<string, int>? OnReconnectAttempt; // peerId, attemptNumber
 	public event Action<string>? OnReconnectSuccess;
 	public event Action<string>? OnReconnectFailed;
@@ -95,7 +88,7 @@ public class ReconnectionPolicy
 			
 			try
 			{
-				await _client.ConnectAsync(peer.Address?.ToString() ?? "", peer.Port);
+				await peer.ConnectAsync();
 				
 				Console.WriteLine($"Successfully reconnected to {peer.Id}");
 				
