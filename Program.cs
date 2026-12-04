@@ -150,6 +150,14 @@ internal class Program
 						$"Rejected room message from {message.Sender} to {message.TargetPeerId}: not a room member");
 					return;
 				}
+				
+/* 				else if(!string.IsNullOrEmpty(message.RoomName) && !_server!.RoomExists(message.RoomName))
+				{
+					_consoleUI.DisplaySystem(
+						$"Rejected room message from {message.Sender} to {message.TargetPeerId}: room {message.RoomName} does not exist");
+					return;
+				} */
+				
 
 				var recipientEndpoint = _server!.GetEndpointByUsername(message.TargetPeerId);
 				if (recipientEndpoint != null)
