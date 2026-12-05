@@ -16,6 +16,7 @@ using SecureMessenger.Network;
 using SecureMessenger.UI;
 using System.Collections.Concurrent;
 using System.Net;
+using SecureMessenger.Security;
 namespace SecureMessenger;
 
 internal class Program
@@ -31,8 +32,11 @@ internal class Program
 	private static readonly ConcurrentDictionary<string, Peer> InboundPeersByEndpoint = new();
 	private static readonly ConcurrentDictionary<Guid, byte> SeenMessages = new();
 	private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Rooms = new();
+	private static MessageHistory _messageHistory = null!;
 	private static CancellationTokenSource? _heartbeatLoopCancellation;
 	private static string _username = "User";
+	private const string keyFile = "message_history.key";
+
 
     /// <summary>
     ///     Main method. Handles startup, commands, and shutdown.
@@ -46,6 +50,7 @@ internal class Program
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
 		_heartbeatMonitor = new HeartbeatMonitor();
+		_messageHistory = new MessageHistory(LoadOrCreateHistoryKey());
 
 		_server.OnClientConnected += endpoint =>
 		{
@@ -170,7 +175,7 @@ internal class Program
 					ListRoomMembers(inputCmd.Args![0]);
 					break;
 				case CommandType.History:
-					_consoleUI.DisplaySystem("Message history is not connected in this build.");
+					_messageHistory.ShowHistory();
 					break;
 				case CommandType.Help:
 					_consoleUI.ShowHelp();
@@ -386,6 +391,7 @@ internal class Program
 		{
 			if (message.TargetPeerId == _peerDiscovery.LocalPeerId)
 			{
+				_messageHistory.SaveMessage(message);
 				_consoleUI.DisplayMessage(message);
 			}
 			else
@@ -400,11 +406,13 @@ internal class Program
 			if (message.OriginPeerId != null && Rooms.TryGetValue(message.RoomName, out var members) &&
 			    members.ContainsKey(_peerDiscovery.LocalPeerId) && members.ContainsKey(message.OriginPeerId))
 			{
+				_messageHistory.SaveMessage(message);
 				_consoleUI.DisplayMessage(message);
 			}
 		}
 		else
 		{
+			_messageHistory.SaveMessage(message);
 			_consoleUI.DisplayMessage(message);
 		}
 
@@ -419,6 +427,7 @@ internal class Program
 		}
 
 		message.Sender = _username;
+		_messageHistory.SaveMessage(message);
 		ForwardToPeers(message, null);
 	}
 
@@ -433,7 +442,34 @@ internal class Program
 			Timestamp = DateTime.Now
 		};
 		SeenMessages.TryAdd(message.Id, 0);
+		_messageHistory.SaveMessage(message);
 		SendToPeer(peerId, message);
+	}
+
+	private static byte[] LoadOrCreateHistoryKey()
+	{
+		if (File.Exists(keyFile))
+		{
+			return File.ReadAllBytes(keyFile);
+		}
+
+		var key = AesEncryption.GenerateKey();
+		try
+		{
+			using var stream = new FileStream(keyFile, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+			stream.Write(key);
+		}
+		catch (IOException) when (File.Exists(keyFile))
+		{
+			return File.ReadAllBytes(keyFile);
+		}
+
+		if (OperatingSystem.IsLinux())
+		{
+			File.SetUnixFileMode(keyFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+		}
+
+		return key;
 	}
 
 	private static void SendRoomInstruction(string action, string roomName)
