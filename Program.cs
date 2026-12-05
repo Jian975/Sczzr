@@ -208,7 +208,7 @@ internal class Program
 
 	private static async Task ConnectToPeerAsync(PeerInfo peerInfo, bool isBootstrap = false)
 	{
-		if (!_server.IsListening || peerInfo.Port is <= 0 or > 65535 || string.IsNullOrWhiteSpace(peerInfo.Address))
+		if (!_server.IsListening || string.IsNullOrWhiteSpace(peerInfo.Address))
 		{
 			return;
 		}
@@ -220,18 +220,22 @@ internal class Program
 
 		if (!isBootstrap)
 		{
+            //Avoid duplicate outbound connections using peerID
 			if (InboundEndpointsByPeerId.ContainsKey(peerInfo.Id) &&
 			    string.CompareOrdinal(_peerDiscovery.LocalPeerId, peerInfo.Id) > 0)
 			{
 				return;
 			}
 
+            //We already have outbound connection for this peer
 			if (OutboundClients.TryGetValue(peerInfo.Id, out var existing) && existing.IsConnected)
 			{
 				return;
 			}
 		}
 
+        //Create a new client representing this peer. We are making a client
+        //Since we are reaching out to them
 		var client = new Client { _username = _peerDiscovery.LocalPeerId };
 		if (!isBootstrap && !OutboundClients.TryAdd(peerInfo.Id, client))
 		{
@@ -252,11 +256,13 @@ internal class Program
 			return;
 		}
 
+        //Send the new peer the peers we know about
 		client.Send(_peerDiscovery.BuildPeerListMessage());
 	}
 
 	private static void HandleOutboundMessage(Client client, Message message)
 	{
+        //If this is a peer list, add it to our list of known peers
 		if (message.Type == MessageType.PeerList)
 		{
 			var peerId = message.Sender;
@@ -280,6 +286,7 @@ internal class Program
 
 		if (PeerIdByClient.TryGetValue(client, out var sourcePeerId))
 		{
+            //Record heartbeat from this peer
 			if (message.Type == MessageType.Heartbeat)
 			{
 				_heartbeatMonitor.RecordHeartbeat(sourcePeerId);
@@ -292,6 +299,7 @@ internal class Program
 
 	private static void HandleInboundMessage(string endpoint, Message message)
 	{
+        //Keep track of peer's public key and send session key to that peer
 		if (message.Type == MessageType.KeyExchange && InboundPeersByEndpoint.TryGetValue(endpoint, out var peer))
 		{
 			peer.Id = message.Sender;
@@ -303,12 +311,14 @@ internal class Program
 			return;
 		}
 
+        //Receive the session key
 		if (message.Type == MessageType.SessionKey && InboundPeersByEndpoint.TryGetValue(endpoint, out peer))
 		{
 			peer.ReceiveSessionKey(message.EncryptedContent!);
 			return;
 		}
 
+        //Receive a list of peers, add this to our list of known peers
 		if (message.Type == MessageType.PeerList)
 		{
 			if (!IPEndPoint.TryParse(endpoint, out var remoteEndpoint) || remoteEndpoint == null ||
@@ -332,6 +342,7 @@ internal class Program
 			return;
 		}
 
+        //Received a heartbeat from a peer
 		if (message.Type == MessageType.Heartbeat)
 		{
 			if (PeerIdByInboundEndpoint.TryGetValue(endpoint, out var peerId))
@@ -341,7 +352,8 @@ internal class Program
 			return;
 		}
 
-		if (message.Type == MessageType.Text && PeerIdByInboundEndpoint.TryGetValue(endpoint, out var sourceId) &&
+        //If this is a normal text message from a known peer, decrypt it and handle it
+		if (message.Type == MessageType.Text && PeerIdByInboundEndpoint.TryGetValue(endpoint, out var _) &&
 		    InboundPeersByEndpoint.TryGetValue(endpoint, out peer))
 		{
 			var decryptedMessage = peer.DecryptMessage(message);
@@ -373,6 +385,7 @@ internal class Program
 
 	private static void HandlePeerMessage(Message message)
 	{
+        //If this is a room instruction like /create /join or /leave, apply it appropriately
 		if (message.Type == MessageType.Instruction)
 		{
 			ApplyRoomInstruction(message.Sender, message);
@@ -386,6 +399,7 @@ internal class Program
 
 		if (!string.IsNullOrWhiteSpace(message.TargetPeerId))
 		{
+            //If the message is meant for us, display it
 			if (message.TargetPeerId == _peerDiscovery.LocalPeerId)
 			{
 				_messageHistory.SaveMessage(message);
@@ -400,6 +414,7 @@ internal class Program
 
 		if (!string.IsNullOrEmpty(message.RoomName))
 		{
+            //If this message is meant for a room that we are in, display it
 			if (message.OriginPeerId != null && Rooms.TryGetValue(message.RoomName, out var members) &&
 			    members.ContainsKey(_peerDiscovery.LocalPeerId) && members.ContainsKey(message.OriginPeerId))
 			{
@@ -409,12 +424,14 @@ internal class Program
 		}
 		else
 		{
+            //This is just a normal text message, display it
 			_messageHistory.SaveMessage(message);
 			_consoleUI.DisplayMessage(message);
 		}
 
 	}
 
+    //Broadcast message to all peers
 	private static void SendBroadcast(Message message)
 	{
 		message.Sender = _username;
@@ -422,6 +439,7 @@ internal class Program
 		SendToAllPeers(message);
 	}
 
+    //Send text to specific peer
 	private static void SendDirect(string peerId, string text)
 	{
 		var message = new Message
@@ -436,6 +454,8 @@ internal class Program
 		SendToPeer(peerId, message);
 	}
 
+    //Loads the AES key for chat history in keyFile if it exists
+    //Otherwise create a new random AES key and store it in that file
 	private static byte[] LoadOrCreateHistoryKey()
 	{
 		if (File.Exists(keyFile))
@@ -444,24 +464,12 @@ internal class Program
 		}
 
 		var key = AesEncryption.GenerateKey();
-		try
-		{
-			using var stream = new FileStream(keyFile, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-			stream.Write(key);
-		}
-		catch (IOException) when (File.Exists(keyFile))
-		{
-			return File.ReadAllBytes(keyFile);
-		}
-
-		if (OperatingSystem.IsLinux())
-		{
-			File.SetUnixFileMode(keyFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-		}
+		File.WriteAllBytes(keyFile, key);
 
 		return key;
 	}
 
+    //Update room status locally and send the update to all peers
 	private static void SendRoomInstruction(string action, string roomName)
 	{
 		if (action != "create" && !Rooms.ContainsKey(roomName))
@@ -487,6 +495,7 @@ internal class Program
 		SendToAllPeers(message);
 	}
 
+    //Handles applying the room updates received
 	private static void ApplyRoomInstruction(string peerId, Message message)
 	{
 		if (string.IsNullOrWhiteSpace(message.RoomName))
@@ -514,6 +523,7 @@ internal class Program
 		}
 	}
 
+    //Send a message to a room
 	private static void SendRoomMessage(string roomName, string text)
 	{
 		if (!Rooms.TryGetValue(roomName, out var members))
@@ -563,6 +573,8 @@ internal class Program
 		Console.WriteLine($"{roomName}: {string.Join(", ", members.Keys.OrderBy(peerId => peerId))}");
 	}
 
+    //For propaganding room information
+    //Tells each peer we know to create this room and add the right people to it
 	private static void SendRoomStateToPeer(string peerId)
 	{
 		foreach (var room in Rooms)
@@ -570,7 +582,7 @@ internal class Program
 			SendToPeer(peerId, new Message
 			{
 				Sender = _peerDiscovery.LocalPeerId,
-					Content = "create",
+				Content = "create",
 				RoomName = room.Key,
 				Type = MessageType.Instruction,
 				Timestamp = DateTime.Now
@@ -599,6 +611,7 @@ internal class Program
 		}
 	}
 
+    //Send a message to a single peer
 	private static void SendToPeer(string peerId, Message message)
 	{
 		if (OutboundClients.TryGetValue(peerId, out var client) && client.IsConnected)
