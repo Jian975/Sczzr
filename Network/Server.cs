@@ -38,20 +38,6 @@ public class Server
 	public bool IsListening { get; private set; }
 
 
-	/// <summary>
-	///     How many clients are currently connected.
-	/// </summary>
-	public int ClientCount
-	{
-		get
-		{
-			lock (_clientsLock)
-			{
-				return _clients.Count;
-			}
-		}
-	}
-
 	// Program.cs hooks into these to react to events.
 	// Usage: server.OnClientConnected += (endpoint) => { ... };
 	public event Action<string>? OnClientConnected; // e.g. "192.168.1.5:54321"

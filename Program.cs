@@ -25,12 +25,11 @@ internal class Program
 	private static ConsoleUI _consoleUI = null!;
 	private static PeerDiscovery _peerDiscovery = null!;
 	private static HeartbeatMonitor _heartbeatMonitor = null!;
-	private static readonly ConcurrentDictionary<string, Client> OutboundClients = new();
-	private static readonly ConcurrentDictionary<Client, string> PeerIdByClient = new();
-	private static readonly ConcurrentDictionary<string, string> InboundEndpointsByPeerId = new();
-	private static readonly ConcurrentDictionary<string, string> PeerIdByInboundEndpoint = new();
-	private static readonly ConcurrentDictionary<string, Peer> InboundPeersByEndpoint = new();
-	private static readonly ConcurrentDictionary<Guid, byte> SeenMessages = new();
+	private static readonly ConcurrentDictionary<string, Client> OutboundClients = new();//peerID to client
+	private static readonly ConcurrentDictionary<Client, string> PeerIdByClient = new();//client to peerID
+	private static readonly ConcurrentDictionary<string, string> InboundEndpointsByPeerId = new();//endpoint to peerID
+	private static readonly ConcurrentDictionary<string, string> PeerIdByInboundEndpoint = new();//peerID to endpoint
+	private static readonly ConcurrentDictionary<string, Peer> InboundPeersByEndpoint = new();//endpoint to peer
 	private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Rooms = new();
 	private static MessageHistory _messageHistory = null!;
 	private static CancellationTokenSource? _heartbeatLoopCancellation;
@@ -277,7 +276,13 @@ internal class Program
 
 		if (PeerIdByClient.TryGetValue(client, out var sourcePeerId))
 		{
-			HandlePeerMessage(sourcePeerId, message);
+			if (message.Type == MessageType.Heartbeat)
+			{
+				_heartbeatMonitor.RecordHeartbeat(sourcePeerId);
+				return;
+			}
+
+			HandlePeerMessage(message);
 		}
 	}
 
@@ -338,7 +343,7 @@ internal class Program
 			var decryptedMessage = peer.DecryptMessage(message);
 			if (decryptedMessage != null)
 			{
-				HandlePeerMessage(sourceId, decryptedMessage);
+				HandlePeerMessage(decryptedMessage);
 			}
 		}
 	}
@@ -360,23 +365,11 @@ internal class Program
 		}
 	}
 
-	private static void HandlePeerMessage(string sourcePeerId, Message message)
+	private static void HandlePeerMessage(Message message)
 	{
-		if (message.Type == MessageType.Heartbeat)
-		{
-			_heartbeatMonitor.RecordHeartbeat(sourcePeerId);
-			return;
-		}
-
-		if (!SeenMessages.TryAdd(message.Id, 0))
-		{
-			return;
-		}
-
 		if (message.Type == MessageType.Instruction)
 		{
 			ApplyRoomInstruction(message.Sender, message);
-			ForwardToPeers(message, sourcePeerId);
 			return;
 		}
 
@@ -394,7 +387,7 @@ internal class Program
 			}
 			else
 			{
-				SendToPeer(message.TargetPeerId, message);
+				return;
 			}
 			return;
 		}
@@ -414,19 +407,13 @@ internal class Program
 			_consoleUI.DisplayMessage(message);
 		}
 
-		ForwardToPeers(message, sourcePeerId);
 	}
 
 	private static void SendBroadcast(Message message)
 	{
-		if (!SeenMessages.TryAdd(message.Id, 0))
-		{
-			return;
-		}
-
 		message.Sender = _username;
 		_messageHistory.SaveMessage(message);
-		ForwardToPeers(message, null);
+		SendToAllPeers(message);
 	}
 
 	private static void SendDirect(string peerId, string text)
@@ -439,7 +426,6 @@ internal class Program
 			TargetPeerId = peerId,
 			Timestamp = DateTime.Now
 		};
-		SeenMessages.TryAdd(message.Id, 0);
 		_messageHistory.SaveMessage(message);
 		SendToPeer(peerId, message);
 	}
@@ -491,9 +477,8 @@ internal class Program
 			Type = MessageType.Instruction,
 			Timestamp = DateTime.Now
 		};
-		SeenMessages.TryAdd(message.Id, 0);
 		ApplyRoomInstruction(_peerDiscovery.LocalPeerId, message);
-		ForwardToPeers(message, null);
+		SendToAllPeers(message);
 	}
 
 	private static void ApplyRoomInstruction(string peerId, Message message)
@@ -603,15 +588,12 @@ internal class Program
 		}
 	}
 
-	private static void ForwardToPeers(Message message, string? excludedPeerId)
+	private static void SendToAllPeers(Message message)
 	{
 		var peerIds = OutboundClients.Keys.Concat(InboundEndpointsByPeerId.Keys).Distinct().ToList();
 		foreach (var peerId in peerIds)
 		{
-			if (peerId != excludedPeerId)
-			{
-				SendToPeer(peerId, message);
-			}
+			SendToPeer(peerId, message);
 		}
 	}
 
