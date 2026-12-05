@@ -370,6 +370,11 @@ public class Client
 	/// </summary>
 	public void SendTo(string username, Message message)
 	{
+		if (message.Type != MessageType.Text)
+		{
+			Send(message);
+			return;
+		}
 		if (IsConnected)
 		{
 			try

@@ -113,6 +113,47 @@ public class ReconnectionPolicy
 		return false;
 	}
 
+	public async Task<bool> TryReconnect(string peerId, Func<Task<bool>> connectAction)
+	{
+		int currentAttempt = GetAttemptCount(peerId);
+		while (currentAttempt < MaxAttempts)
+		{
+			currentAttempt++;
+			_attemptCount[peerId] = currentAttempt;
+
+			Console.WriteLine($"Attempting to reconnect to {peerId} (Attempt {currentAttempt}/{MaxAttempts})");
+			
+			OnReconnectAttempt?.Invoke(peerId, currentAttempt);
+
+			int delay = (int)Math.Min(InitialDelayMs * Math.Pow(2, currentAttempt - 1), MaxDelayMs);
+
+			try
+			{
+				if (await connectAction())
+				{
+					Console.WriteLine($"Successfully reconnected to {peerId}");
+					ResetAttempts(peerId);
+					OnReconnectSuccess?.Invoke(peerId);
+					return true;
+				}
+			}
+			catch (Exception ex)
+			{
+				Console.WriteLine($"Reconnect attempt {currentAttempt} failed for {peerId}: {ex.Message}");
+			}
+
+			if (currentAttempt < MaxAttempts)
+			{
+				Console.WriteLine($"Retrying in {delay}ms...");
+				await Task.Delay(delay);
+			}
+		}
+
+		Console.WriteLine($"Failed to reconnect to {peerId} after {MaxAttempts} attempts.");
+		OnReconnectFailed?.Invoke(peerId);
+		return false;
+	}
+
 	/// <summary>
 	///     Reset attempt count for a peer.
 	///     Call this after a successful connection.
