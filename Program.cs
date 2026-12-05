@@ -54,7 +54,6 @@ internal class Program
 
 		_server.OnClientConnected += endpoint =>
 		{
-			_consoleUI.DisplaySystem($"Peer connected: {endpoint}");
 			var peer = new Peer(new PeerInfo(), _peerDiscovery, _heartbeatMonitor)
 			{
 				ConnectionEndpoint = endpoint
@@ -236,7 +235,6 @@ internal class Program
 			return;
 		}
 
-		client.OnConnected += endpoint => _consoleUI.DisplaySystem($"Connected to peer at {endpoint}.");
 		client.OnDisconnected += endpoint => HandleOutboundDisconnect(client, endpoint);
 		client.OnMessageReceived += message => HandleOutboundMessage(client, message);
 
@@ -656,7 +654,6 @@ internal class Program
 	{
 		if (!PeerIdByClient.TryRemove(client, out var peerId))
 		{
-			_consoleUI.DisplaySystem($"Connection closed: {endpoint}");
 			return;
 		}
 
