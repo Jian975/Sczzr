@@ -1,4 +1,4 @@
-// [Athena Ching (sprint 1, sprint 2)]
+// [Athena Ching (sprint 1, sprint 2)], Jackson Welde (sprint 3)
 // CSCI 251 - Secure Distributed Messenger
 //
 // Client.cs - Connects to a server and handles sending/receiving messages.
@@ -237,7 +237,6 @@ public class Client
 					if (!signatureValid)
 					{
 						Console.WriteLine("Invalid signature for text message from " + message.Sender);
-						return;
 					}
 					else
 					{
