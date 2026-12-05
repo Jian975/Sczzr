@@ -30,11 +30,11 @@ internal class Program
 	private static readonly ConcurrentDictionary<string, string> InboundEndpointsByPeerId = new();//endpoint to peerID
 	private static readonly ConcurrentDictionary<string, string> PeerIdByInboundEndpoint = new();//peerID to endpoint
 	private static readonly ConcurrentDictionary<string, Peer> InboundPeersByEndpoint = new();//endpoint to peer
-	private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Rooms = new();
+	private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Rooms = new();//chatrooms this peer knows
 	private static MessageHistory _messageHistory = null!;
 	private static CancellationTokenSource? _heartbeatLoopCancellation;
 	private static string _username = "User";
-	private const string keyFile = "message_history.key";
+	private const string keyFile = "message_history.key";//stores AES key for encrypted chat history
 
 
     /// <summary>
@@ -51,17 +51,21 @@ internal class Program
 		_heartbeatMonitor = new HeartbeatMonitor();
 		_messageHistory = new MessageHistory(LoadOrCreateHistoryKey());
 
+        //a peer connected to use
+        //we will store the endpoint of this peer (we can't store a client instance of it)
 		_server.OnClientConnected += endpoint =>
 		{
 			var peer = new Peer(new PeerInfo(), _peerDiscovery, _heartbeatMonitor)
 			{
 				ConnectionEndpoint = endpoint
 			};
-			peer.InitializeSecurity(_peerDiscovery.LocalPeerId);
+			peer.InitializeSecurity(_peerDiscovery.LocalPeerId);//keygen
 			InboundPeersByEndpoint[endpoint] = peer;
+            //share our public key and the peers we know
 			_server.SendTo(endpoint, peer.BuildPublicKeyMessage());
 			_server.SendTo(endpoint, _peerDiscovery.BuildPeerListMessage());
 		};
+        //a peer who initiated connection to use is disconnected
 		_server.OnClientDisconnected += endpoint => HandleInboundDisconnect(endpoint);
 		_server.OnMessageReceived += HandleInboundMessage;
 
@@ -348,6 +352,8 @@ internal class Program
 		}
 	}
 
+    // If two clients discover each other at the same time, use peer ID to decide who
+    // initiates the connection
 	private static void ResolveDuplicateConnection(string peerId, Client? client, string? inboundEndpoint)
 	{
 		var preferOutbound = string.CompareOrdinal(_peerDiscovery.LocalPeerId, peerId) < 0;
@@ -490,15 +496,11 @@ internal class Program
 
 		switch (message.Content)
 		{
-			case "snapshot-create":
+			case "create":
 				Rooms.GetOrAdd(message.RoomName, _ => new ConcurrentDictionary<string, byte>());
 				break;
-			case "create":
-				var roomMembers = Rooms.GetOrAdd(message.RoomName, _ => new ConcurrentDictionary<string, byte>());
-				roomMembers.TryAdd(peerId, 0);
-				break;
 			case "join":
-				if (Rooms.TryGetValue(message.RoomName, out roomMembers))
+				if (Rooms.TryGetValue(message.RoomName, out var roomMembers))
 				{
 					roomMembers.TryAdd(peerId, 0);
 				}
@@ -568,7 +570,7 @@ internal class Program
 			SendToPeer(peerId, new Message
 			{
 				Sender = _peerDiscovery.LocalPeerId,
-				Content = "snapshot-create",
+					Content = "create",
 				RoomName = room.Key,
 				Type = MessageType.Instruction,
 				Timestamp = DateTime.Now
@@ -615,6 +617,9 @@ internal class Program
 		_consoleUI.DisplaySystem($"Peer {peerId} is not connected.");
 	}
 
+    // For peers that connected to us
+    // Removes the disconnected peer from our records
+    // tell heartbeat monitor to stop monitoring them as well
 	private static void HandleInboundDisconnect(string endpoint)
 	{
 		InboundPeersByEndpoint.TryRemove(endpoint, out _);
@@ -632,6 +637,8 @@ internal class Program
 		_consoleUI.DisplaySystem($"Peer {peerId} disconnected.");
 	}
 
+    // For peers that we connected to
+    // Removes it from our records
 	private static void HandleOutboundDisconnect(Client client, string endpoint)
 	{
 		if (!PeerIdByClient.TryRemove(client, out var peerId))
@@ -648,6 +655,9 @@ internal class Program
 		_consoleUI.DisplaySystem($"Peer {peerId} disconnected.");
 	}
 
+    // For either inbound or outbound peers
+    // Disconnect from the lost peer gracefully by calling Disconnect and removing them
+    // from our records
 	private static void HandlePeerLost(PeerInfo peerInfo)
 	{
 		if (OutboundClients.TryRemove(peerInfo.Id, out var client))
@@ -663,6 +673,7 @@ internal class Program
 		}
 	}
 
+    //send heartbeats periodically
 	private static void StartHeartbeatLoop()
 	{
 		_heartbeatLoopCancellation = new CancellationTokenSource();
@@ -686,6 +697,7 @@ internal class Program
 		}, token);
 	}
 
+    //List every peer we know, both inbound and outbound
 	private static void ShowPeers()
 	{
 		var peers = _peerDiscovery.GetKnownPeers().ToList();
