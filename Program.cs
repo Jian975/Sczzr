@@ -170,6 +170,17 @@ internal class Program
 				case CommandType.MessageRoom:
 					SendRoomMessage(inputCmd.Args![0], inputCmd.Args[1]);
 					break;
+				case CommandType.MessagePeer:
+					var message = new Message
+					{
+						Sender = _username,
+						Content = inputCmd.Args[1],
+						OriginPeerId = _peerDiscovery.LocalPeerId,
+						Type = MessageType.Text,
+						Timestamp = DateTime.Now
+					};
+					SendToPeer(inputCmd.Args![0], message);
+					break;
 				case CommandType.Create:
 					SendRoomInstruction("create", inputCmd.Args![0]);
 					break;
