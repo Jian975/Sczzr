@@ -1,4 +1,4 @@
-// Jackson Welde (sprint 1), Xuejian Sundvall (sprint 2)
+// Jackson Welde (sprint 1, sprint 3), Xuejian Sundvall (sprint 2)
 // CSCI 251 - Secure Distributed Messenger
 //
 // Server.cs - TCP server that listens for connections and receives messages.
@@ -354,6 +354,7 @@ public class Server
 	/// </summary>
 	public string GetRoomMembers(string roomName)
 	{
+		CreateRoom(roomName);
 		var members = _rooms[roomName].ToList();
 		return string.Join(", ", members);
 	}
