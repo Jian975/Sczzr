@@ -33,7 +33,11 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using SecureMessenger.Network;
+using SecureMessenger.Security;
 
 namespace SecureMessenger.Core;
 
@@ -52,6 +56,12 @@ public class Peer
 	private CancellationTokenSource? _connectionCancellation;
 	private PeerDiscovery? _peerDiscovery;
 	private HeartbeatMonitor? _heartbeatMonitor;
+	private KeyExchange? _keyExchange;
+	private RSA? _rsa;
+	private MessageSigner? _messageSigner;
+	private byte[]? _peerPublicKey;
+	private byte[]? _sessionKey;
+	private string _localPeerId = string.Empty;
 
 	public Peer(PeerInfo peerInfo, PeerDiscovery? peerDiscovery = null, HeartbeatMonitor? heartbeatMonitor = null)
 	{
@@ -76,6 +86,7 @@ public class Peer
 
 	/// <summary>TCP port the peer is listening on</summary>
 	public int Port { get; set; }
+	public string? ConnectionEndpoint { get; set; }
 
 	/// <summary>Last time we received data from this peer (for heartbeat timeout)</summary>
 	public DateTime LastSeen { get; set; } = DateTime.Now;
@@ -100,6 +111,83 @@ public class Peer
 	// Sprint 3: Reconnection tracking
 	public int ReconnectAttempts { get; set; }
 	public DateTime? LastReconnectAttempt { get; set; }
+
+	public void InitializeSecurity(string localPeerId)
+	{
+		_localPeerId = localPeerId;
+		_keyExchange = new KeyExchange();
+		_rsa = RSA.Create(2048);
+		_rsa.ImportRSAPublicKey(_keyExchange.GetPublicKey(), out _);
+		_rsa.ImportRSAPrivateKey(_keyExchange.GetPrivateKey(), out _);
+		_messageSigner = new MessageSigner(_rsa);
+	}
+
+	public Message BuildPublicKeyMessage()
+	{
+		return new Message
+		{
+			Sender = _localPeerId,
+			PublicKey = _keyExchange!.GetPublicKey(),
+			Type = MessageType.KeyExchange,
+			Timestamp = DateTime.Now
+		};
+	}
+
+	public void SetPeerPublicKey(byte[] publicKey)
+	{
+		_peerPublicKey = publicKey;
+		_keyExchange!.ReceivePublicKey(publicKey);
+	}
+
+	public Message CreateSessionKeyMessage()
+	{
+		var encryptedSessionKey = _keyExchange!.CreateEncryptedSessionKey();
+		_sessionKey = _keyExchange.SessionKey;
+		return new Message
+		{
+			Sender = _localPeerId,
+			TargetPeerId = Id,
+			EncryptedContent = encryptedSessionKey,
+			Type = MessageType.SessionKey,
+			Timestamp = DateTime.Now
+		};
+	}
+
+	public void ReceiveSessionKey(byte[] encryptedSessionKey)
+	{
+		_keyExchange!.ReceivePublicKey(_peerPublicKey!);
+		_keyExchange.ReceiveEncryptedSessionKey(encryptedSessionKey);
+		_sessionKey = _keyExchange.SessionKey;
+	}
+
+	public Message EncryptMessage(Message message)
+	{
+		var aesEncryption = new AesEncryption(_sessionKey!);
+		var encryptedContent = aesEncryption.Encrypt(JsonSerializer.Serialize(message));
+		return new Message
+		{
+			Id = message.Id,
+			Sender = _localPeerId,
+			TargetPeerId = message.TargetPeerId,
+			Timestamp = message.Timestamp,
+			Type = MessageType.Text,
+			EncryptedContent = encryptedContent,
+			Signature = _messageSigner!.SignData(encryptedContent)
+		};
+	}
+
+	public Message? DecryptMessage(Message message)
+	{
+		if (_peerPublicKey == null || _sessionKey == null || message.EncryptedContent == null || message.Signature == null ||
+		    !_messageSigner!.VerifyData(message.EncryptedContent, message.Signature, _peerPublicKey))
+		{
+			return null;
+		}
+
+		var aesEncryption = new AesEncryption(_sessionKey);
+		var plaintext = aesEncryption.Decrypt(message.EncryptedContent);
+		return JsonSerializer.Deserialize<Message>(plaintext);
+	}
 
     //Connect to this peer (creates tcpclient)
 	public async Task ConnectAsync() {

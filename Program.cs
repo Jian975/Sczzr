@@ -1,4 +1,4 @@
-// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2), Lydia Barriga + Xuejian Sundvall(sprint 3)
+// Xuejian Sundvall (sprint 1), Athena Ching + Xuejian Sundvall (sprint 2), Lydia Barriga + Xuejian Sundvall (sprint 3)
 // CSCI 251 - Secure Distributed Messenger
 //
 // Program.cs - Entry point. Sets up the server/client, wires up events,
@@ -14,241 +14,70 @@
 using SecureMessenger.Core;
 using SecureMessenger.Network;
 using SecureMessenger.UI;
-using System.Net.Sockets;
-
+using System.Collections.Concurrent;
+using System.Net;
+using SecureMessenger.Security;
 namespace SecureMessenger;
 
 internal class Program
 {
-	private static Server? _server;
+	private static Server _server = null!;
+	private static ConsoleUI _consoleUI = null!;
+	private static PeerDiscovery _peerDiscovery = null!;
+	private static HeartbeatMonitor _heartbeatMonitor = null!;
+	private static readonly ConcurrentDictionary<string, Client> OutboundClients = new();//peerID to client
+	private static readonly ConcurrentDictionary<Client, string> PeerIdByClient = new();//client to peerID
+	private static readonly ConcurrentDictionary<string, string> InboundEndpointsByPeerId = new();//endpoint to peerID
+	private static readonly ConcurrentDictionary<string, string> PeerIdByInboundEndpoint = new();//peerID to endpoint
+	private static readonly ConcurrentDictionary<string, Peer> InboundPeersByEndpoint = new();//endpoint to peer
+	private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> Rooms = new();//chatrooms this peer knows
+	private static MessageHistory _messageHistory = null!;
+	private static CancellationTokenSource? _heartbeatLoopCancellation;
+	private static string _username = "User";
+	private const string keyFile = "message_history.key";//stores AES key for encrypted chat history
 
-	private static Client? _client;
-	// private static ConsoleUI? _ui;
 
-	private static ConsoleUI? _consoleUI;
-
-	// this wasn't in the original code, but I added it to make the peer discovery work:
-	private static PeerDiscovery? _peerDiscovery;
-
-	private static HeartbeatMonitor? _heartbeatMonitor;
-
-	private static ReconnectionPolicy? _reconnectionPolicy;
-
-	private static Dictionary<string, Peer>? _peerDict;
-	private static readonly object _peerDictLock = new();
-
-	private TcpListener? _listener;
-
-	//private static MessageHistory? _messageHistory;
-	
-	/// <summary>
-	///     Main method. Handles startup, commands, and shutdown.
-	/// </summary>
+    /// <summary>
+    ///     Main method. Handles startup, commands, and shutdown.
+    /// </summary>
 	private static async Task Main(string[] args)
 	{
 		Console.WriteLine("Secure Distributed Messenger");
 		Console.WriteLine("============================");
 
-		// TODO: Create your Server, Client, and ConsoleUI instances
-
 		_server = new Server();
-		_client = new Client();
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
 		_heartbeatMonitor = new HeartbeatMonitor();
-		_reconnectionPolicy = new ReconnectionPolicy();
-		_peerDict = new Dictionary<string, Peer>();
-		
-		//_messageHistory = new MessageHistory();
+		_messageHistory = new MessageHistory(LoadOrCreateHistoryKey());
 
-		// TODO: Subscribe to events so you know when things happen.
-		// For example:
-		//   _server.OnClientConnected += (endpoint) => { ... };
-		//   _server.OnMessageReceived += (endpoint, message) => { /* relay it */ };
-		//   _client.OnMessageReceived += (message) => { /* display it */ };
-
-		// Server
-		_server!.OnClientConnected += endpoint => 
-		{ 
-			_consoleUI.DisplaySystem($"Client connected: {endpoint}"); 
-		};
-		_server!.OnClientDisconnected += endpoint =>
+        //a peer connected to use
+        //we will store the endpoint of this peer (we can't store a client instance of it)
+		_server.OnClientConnected += endpoint =>
 		{
-			_consoleUI.DisplaySystem($"Client disconnected: {endpoint}");
-			_server!.RemoveUsername(endpoint);
-		};
-		_server!.OnMessageReceived += (endpoint, message) =>
-		{
-			_consoleUI.DisplayMessage(message);
-			if (message.Type == MessageType.KeyExchange)
+			var peer = new Peer(new PeerInfo(), _peerDiscovery, _heartbeatMonitor)
 			{
-				// Add the public key to the server's list of known public keys
-				_server!.AddPublicKey(message.Sender, message.PublicKey!);
-				// Add the username to the server's list of known usernames and endpoints
-				_server!.AddUsername(message.Sender, endpoint);
-				// Broadcast the list of public keys to all clients
-				_server!.BroadcastPublicKeys();
-
-				// Add PublicKey to Peer
-				_peerDict[endpoint].PublicKey = message.PublicKey!;
-				// Add username to Peer
-				_peerDict[endpoint].Name = message.Sender;
-			}
-			else if (message.Type == MessageType.SessionKey)
-			{
-				//Forward the session key to the intended recipient
-				if (message.TargetPeerId == null || message.TargetPeerId == "" ||
-				    _server!.GetEndpointByUsername(message.TargetPeerId!) == null)
-				{
-					_consoleUI.DisplaySystem($"SessionKey message TargetPeerId missing or unknown: {message}");
-					return;
-				}
-
-				_server!.SendTo(_server!.GetEndpointByUsername(message.TargetPeerId!)!, message);
-			}
-			else if (message.Type == MessageType.Instruction)
-			{
-				// Handle room creation, joining, leaving, and listing commands
-				switch (message.Content)
-				{
-					case "create":
-						_server!.CreateRoom(message.RoomName!);
-						break;
-					case "join":
-						_server!.AddToRoom(message.Sender, message.RoomName!);
-						break;
-					case "leave":
-						bool removed = _server!.RemoveFromRoom(message.Sender, message.RoomName!);
-						if (!removed)
-						{
-							_consoleUI.DisplaySystem($"{message.RoomName} does not exist or user {message.Sender} is not a member of room {message.RoomName}");
-						}
-						break;
-					case "list rooms":
-						var rooms = _server!.ListRooms();
-						var roomListMessage = new Message
-						{
-							Sender = "Server",
-							Content = string.Join(", ", rooms),
-							Type = MessageType.Text,
-							Timestamp = DateTime.Now,
-							Request = "list rooms"
-						};
-						_server!.SendTo(endpoint, roomListMessage);
-						break;
-					case "list room members":
-						var members = _server!.GetRoomMembers(message.RoomName!);
-						var memberListMessage = new Message
-						{
-							Sender = "Server",
-							Content = members,
-							Type = MessageType.Text,
-							Timestamp = DateTime.Now,
-							RoomName = message.RoomName,
-							Request = "list room members"
-						};
-						_server!.SendTo(endpoint, memberListMessage);
-						break;
-					case "list all users":
-						var allUsers = _server!.GetAllUsers();
-						var allUsersMessage = new Message
-						{
-							Sender = "Server",
-							Content = allUsers,
-							Type = MessageType.Text,
-							Timestamp = DateTime.Now,
-							Request = "list all users"
-						};
-						_server!.SendTo(endpoint, allUsersMessage);
-						break;
-					default:
-						_consoleUI.DisplaySystem($"Unknown instruction: {message.Content}");
-						break;
-				}
-			}
-			else if (message.Type == MessageType.Text && !string.IsNullOrEmpty(message.TargetPeerId))
-			{
-				if (!string.IsNullOrEmpty(message.RoomName) &&
-				    (!_server!.IsRoomMember(message.Sender, message.RoomName) ||
-				     !_server.IsRoomMember(message.TargetPeerId, message.RoomName)))
-				{
-					_consoleUI.DisplaySystem(
-						$"Rejected room message from {message.Sender} to {message.TargetPeerId}: not a room member");
-					return;
-				}
-				
-/* 				else if(!string.IsNullOrEmpty(message.RoomName) && !_server!.RoomExists(message.RoomName))
-				{
-					_consoleUI.DisplaySystem(
-						$"Rejected room message from {message.Sender} to {message.TargetPeerId}: room {message.RoomName} does not exist");
-					return;
-				} */
-				
-
-				var recipientEndpoint = _server!.GetEndpointByUsername(message.TargetPeerId);
-				if (recipientEndpoint != null)
-				{
-					_server.SendTo(recipientEndpoint, message);
-				}
-			}
-			else
-			{
-				_server!.Broadcast(message);
-			}
+				ConnectionEndpoint = endpoint
+			};
+			peer.InitializeSecurity(_peerDiscovery.LocalPeerId);//keygen
+			InboundPeersByEndpoint[endpoint] = peer;
+            //share our public key and the peers we know
+			_server.SendTo(endpoint, peer.BuildPublicKeyMessage());
+			_server.SendTo(endpoint, _peerDiscovery.BuildPeerListMessage());
 		};
-		
-		// Client
-		_client!.OnConnected += endpoint => 
+        //a peer who initiated connection to use is disconnected
+		_server.OnClientDisconnected += endpoint => HandleInboundDisconnect(endpoint);
+		_server.OnMessageReceived += HandleInboundMessage;
+
+		_peerDiscovery.OnPeerDiscovered += peer => _ = ConnectToPeerAsync(peer);
+		_peerDiscovery.OnPeerLost += HandlePeerLost;
+		_heartbeatMonitor.OnConnectionFailed += peerId =>
 		{
-			_consoleUI.DisplaySystem($"Connected to server: {endpoint}");
+			_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats.");
+			_peerDiscovery.RemovePeer(peerId);
 		};
-		_client!.OnDisconnected += endpoint => 
-		{
-			_consoleUI.DisplaySystem($"Disconnected from server: {endpoint}");
-		};
-		_client!.OnMessageReceived += message => 
-		{
-			_consoleUI.DisplayMessage(message);
-		};
-
-		// Heartbeat
-		_heartbeatMonitor!.OnConnectionFailed += endpoint => 
-		{
-			_peerDiscovery.RemovePeer(endpoint);
-		};
-
-		// Peer Discovery
-		// Takes in a peer info object and creates connections to that peer
-		_peerDiscovery!.OnPeerDiscovered += async peerInfo => {
-			var newPeer = new Peer(peerInfo, _peerDiscovery, _heartbeatMonitor);
-			newPeer.OnMessageReceived += (_, message) => _consoleUI.DisplayMessage(message);
-			newPeer.OnDisconnected += disconnectedPeer => _peerDiscovery.RemovePeer(disconnectedPeer.Id);
-
-			lock (_peerDictLock) {
-				_peerDict!.TryAdd(newPeer.Id, newPeer);
-			}
-
-			await newPeer.ConnectAsync();
-			_reconnectionPolicy!.ResetAttempts(newPeer.Id);
-		};
-
-		_peerDiscovery!.OnPeerLost += peerInfo => {
-			lock (_peerDictLock) {
-				_peerDict!.Remove(peerInfo.Id);
-			}
-		};
-
-		// In Sprint 1, the server is a pure relay: when it receives a message,
-		// broadcast it to every connected client with Broadcast(message). Starting
-		// in Sprint 2 (chat rooms) and Sprint 3 (direct peer messages), you won't
-		// always want everyone to get it - use SendTo(endpoint, message) to send
-		// to just one client instead. That's why OnMessageReceived hands you the
-		// sending endpoint: you'll need it to decide who else should receive it.
-		//
-		// Nothing stops one process from handling both /listen and /connect - _server
-		// and _client are independent objects. For Sprint 1 and 2, don't: submit one
-		// relay process (/listen only) plus separate client processes (/connect only),
-		// per the spec. Sprint 3 flips this - a peer runs both at once on purpose.
+		_heartbeatMonitor.Start();
+		StartHeartbeatLoop();
 
 		Console.WriteLine("Type /help for available commands");
 		Console.WriteLine();
@@ -273,281 +102,617 @@ internal class Program
 			}
 
 			var inputCmd = _consoleUI.ParseCommand(input);
-			if (inputCmd.IsCommand)
+			if (!inputCmd.IsCommand)
 			{
-				switch (inputCmd.CommandType)
+				SendBroadcast(new Message
 				{
-					case CommandType.Connect:
-						if (_client!.IsConnected)
-						{
-							Console.WriteLine("Already connected to a server.");
-						}
-						else
-						{
-							await HandleConnect(inputCmd.Args!);
-						}
-
-						break;
-					case CommandType.Listen:
-						if (_server!.IsListening)
-						{
-							Console.WriteLine("Server is already listening.");
-						}
-						else
-						{
-							HandleListen(inputCmd.Args!);
-						}
-
-						break;
-					case CommandType.Peers:
-						HandlePeers();
-						break;
-					case CommandType.Username:
-						if (inputCmd.Args![0] == "Server")
-						{
-							Console.WriteLine("Username cannot be 'Server'.");
-						}
-						else
-						{
-							_client!._username = inputCmd.Args![0].Trim();
-						}
-
-						break;
-					case CommandType.Quit:
-						running = false;
-						break;
-					case CommandType.History:
-						HandleHistory();
-						break;
-					case CommandType.Help:
-						_consoleUI.ShowHelp();
-						break;
-					case CommandType.Create:
-						CreateRoom(inputCmd.Args![0]);
-						break;
-					case CommandType.Join:
-						AddToRoom(inputCmd.Args![0], _client.getAddress());
-						break;
-					case CommandType.Leave:
-						RemoveFromRoom(inputCmd.Args![0], _client.getAddress()); // Handle leave command
-						break;
-					case CommandType.Rooms:
-						ListRooms();
-						break;
-					case CommandType.RoomMembers:
-						ListMembers(inputCmd.Args![0]);
-						break;
-					case CommandType.MessageRoom:
-						if (_client!.IsConnected)
-						{
-							await SendToRoom(inputCmd.Args![0], inputCmd.Args![1]);
-						}
-						else
-						{
-							Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
-						}
-						break;
-					case CommandType.MessagePeer:
-						if (_client!.IsConnected)
-						{
-							await SendToPeer(inputCmd.Args![0], inputCmd.Args![1]);
-						}
-						else
-						{
-							Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
-						}
-						break;
-					case CommandType.Unknown:
-					default:
-						Console.WriteLine("Unknown command. Type /help for available commands.");
-						break;
-				}
+					Content = inputCmd.Message ?? input,
+					Sender = _username,
+					Type = MessageType.Text,
+					Timestamp = DateTime.Now
+				});
+				continue;
 			}
-			else
+
+			switch (inputCmd.CommandType)
 			{
-				// send as a chat message
-				if (_client!.IsConnected)
-				{
-					Broadcast(new Message
+				case CommandType.Listen:
+					if (_server.IsListening)
 					{
-						Content = input, Sender = _client!._username, Type = MessageType.Text, Timestamp = DateTime.Now
-					});
-				}
-				else
-				{
-					Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
-				}
+						_consoleUI.DisplaySystem("Already listening.");
+						break;
+					}
+
+					if (!int.TryParse(inputCmd.Args![0], out var listenPort))
+					{
+						_consoleUI.DisplaySystem("Port must be a number.");
+						break;
+					}
+
+					_peerDiscovery.Initialize(listenPort);
+					_server.Start(listenPort);
+					break;
+				case CommandType.Connect:
+					if (!_server.IsListening)
+					{
+						_consoleUI.DisplaySystem("Start listening before connecting so peers can reach you.");
+						break;
+					}
+
+					if (!int.TryParse(inputCmd.Args![1], out var remotePort))
+					{
+						_consoleUI.DisplaySystem("Port must be a number.");
+						break;
+					}
+
+					await ConnectToPeerAsync(new PeerInfo
+					{
+						Address = inputCmd.Args[0],
+						Port = remotePort
+					}, isBootstrap: true);
+					break;
+				case CommandType.Peers:
+					ShowPeers();
+					break;
+				case CommandType.Username:
+					_username = inputCmd.Args![0].Trim();
+					_consoleUI.DisplaySystem($"Username set to {_username}.");
+					break;
+				case CommandType.MessageRoom:
+					SendRoomMessage(inputCmd.Args![0], inputCmd.Args[1]);
+					break;
+				case CommandType.Create:
+					SendRoomInstruction("create", inputCmd.Args![0]);
+					break;
+				case CommandType.Join:
+					SendRoomInstruction("join", inputCmd.Args![0]);
+					break;
+				case CommandType.Leave:
+					SendRoomInstruction("leave", inputCmd.Args![0]);
+					break;
+				case CommandType.Rooms:
+					ListRooms();
+					break;
+				case CommandType.RoomMembers:
+					ListRoomMembers(inputCmd.Args![0]);
+					break;
+				case CommandType.History:
+					_messageHistory.ShowHistory();
+					break;
+				case CommandType.Help:
+					_consoleUI.ShowHelp();
+					break;
+				case CommandType.Quit:
+					running = false;
+					break;
+				default:
+					_consoleUI.DisplaySystem("Unknown command. Type /help for available commands.");
+					break;
 			}
-			// Placeholder - replace with your ParseCommand logic
 		}
 
-		// Clean shutdown - stop the server, disconnect the client
-		if (_server!.IsListening)
+		_heartbeatLoopCancellation?.Cancel();
+		_heartbeatMonitor.Stop();
+		foreach (var client in OutboundClients.Values.Distinct())
+		{
+			client.Disconnect();
+		}
+
+		if (_server.IsListening)
 		{
 			_server.Stop();
-		}
-
-		if (_client!.IsConnected)
-		{
-			_client.Disconnect();
 		}
 
 		_consoleUI.DisplaySystem("Goodbye!");
 	}
 
-	/// <summary>
-	///     Connects a new client.
-	/// </summary>
-	private static async Task HandleConnect(string[] args)
+	private static async Task ConnectToPeerAsync(PeerInfo peerInfo, bool isBootstrap = false)
 	{
-		await _client!.ConnectAsync(args[0], int.Parse(args[1]));
-	}
-
-	/// <summary>
-	///     Connects a new server.
-	/// </summary>
-	private static void HandleListen(string[] args)
-	{
-		_server!.Start(int.Parse(args[0]));
-	}
-
-	/// <summary>
-	///     view past messages.
-	/// </summary>
-	private static void HandleHistory()
-	{
-		//_messageHistory.ShowHistory();
-	}
-
-	/// <summary>
-	///     Gets and prints peers list.
-	/// </summary>
-	private static void HandlePeers()
-	{
-		var peers = _peerDiscovery!.GetKnownPeers().ToList(); // gets peers list
-
-		// vvv prints all peers, or a message if none exist
-		if (peers.Count == 0)
+		if (!_server.IsListening || peerInfo.Port is <= 0 or > 65535 || string.IsNullOrWhiteSpace(peerInfo.Address))
 		{
-			Console.WriteLine("No known peers.");
+			return;
 		}
-		else
+
+		if (!isBootstrap && peerInfo.Id == _peerDiscovery.LocalPeerId)
 		{
-			foreach (var peer in peers)
+			return;
+		}
+
+		if (!isBootstrap)
+		{
+			if (InboundEndpointsByPeerId.ContainsKey(peerInfo.Id) &&
+			    string.CompareOrdinal(_peerDiscovery.LocalPeerId, peerInfo.Id) > 0)
 			{
-				Console.WriteLine(peer.Id);
+				return;
+			}
+
+			if (OutboundClients.TryGetValue(peerInfo.Id, out var existing) && existing.IsConnected)
+			{
+				return;
+			}
+		}
+
+		var client = new Client { _username = _peerDiscovery.LocalPeerId };
+		if (!isBootstrap && !OutboundClients.TryAdd(peerInfo.Id, client))
+		{
+			return;
+		}
+
+		client.OnDisconnected += endpoint => HandleOutboundDisconnect(client, endpoint);
+		client.OnMessageReceived += message => HandleOutboundMessage(client, message);
+
+		var connected = await client.ConnectAsync(peerInfo.Address, peerInfo.Port);
+		if (!connected)
+		{
+			if (!string.IsNullOrEmpty(peerInfo.Id))
+			{
+				OutboundClients.TryRemove(new KeyValuePair<string, Client>(peerInfo.Id, client));
+			}
+			client.Disconnect();
+			return;
+		}
+
+		client.Send(_peerDiscovery.BuildPeerListMessage());
+	}
+
+	private static void HandleOutboundMessage(Client client, Message message)
+	{
+		if (message.Type == MessageType.PeerList)
+		{
+			var peerId = message.Sender;
+			if (string.IsNullOrWhiteSpace(peerId) || peerId == _peerDiscovery.LocalPeerId)
+			{
+				return;
+			}
+
+			var endpoint = client.getAddress();
+			if (IPEndPoint.TryParse(endpoint, out var remoteEndpoint) && remoteEndpoint != null)
+			{
+				PeerIdByClient[client] = peerId;
+				OutboundClients.TryAdd(peerId, client);
+				_heartbeatMonitor.StartMonitoring(peerId);
+				ResolveDuplicateConnection(peerId, client, null);
+				_peerDiscovery.ProcessPeerListMessage(message, remoteEndpoint.Address);
+				_ = Task.Run(() => SendRoomStateToPeer(peerId));
+			}
+			return;
+		}
+
+		if (PeerIdByClient.TryGetValue(client, out var sourcePeerId))
+		{
+			if (message.Type == MessageType.Heartbeat)
+			{
+				_heartbeatMonitor.RecordHeartbeat(sourcePeerId);
+				return;
+			}
+
+			HandlePeerMessage(message);
+		}
+	}
+
+	private static void HandleInboundMessage(string endpoint, Message message)
+	{
+		if (message.Type == MessageType.KeyExchange && InboundPeersByEndpoint.TryGetValue(endpoint, out var peer))
+		{
+			peer.Id = message.Sender;
+			peer.SetPeerPublicKey(message.PublicKey!);
+			if (string.CompareOrdinal(_peerDiscovery.LocalPeerId, message.Sender) < 0)
+			{
+				_server.SendTo(endpoint, peer.CreateSessionKeyMessage());
+			}
+			return;
+		}
+
+		if (message.Type == MessageType.SessionKey && InboundPeersByEndpoint.TryGetValue(endpoint, out peer))
+		{
+			peer.ReceiveSessionKey(message.EncryptedContent!);
+			return;
+		}
+
+		if (message.Type == MessageType.PeerList)
+		{
+			if (!IPEndPoint.TryParse(endpoint, out var remoteEndpoint) || remoteEndpoint == null ||
+			    string.IsNullOrWhiteSpace(message.Sender) || message.Sender == _peerDiscovery.LocalPeerId)
+			{
+				return;
+			}
+
+			PeerIdByInboundEndpoint[endpoint] = message.Sender;
+			InboundEndpointsByPeerId[message.Sender] = endpoint;
+			if (InboundPeersByEndpoint.TryGetValue(endpoint, out peer))
+			{
+				peer.Id = message.Sender;
+				peer.Address = remoteEndpoint.Address;
+				peer.Port = remoteEndpoint.Port;
+			}
+			_heartbeatMonitor.StartMonitoring(message.Sender);
+			ResolveDuplicateConnection(message.Sender, null, endpoint);
+			_peerDiscovery.ProcessPeerListMessage(message, remoteEndpoint.Address);
+			_ = Task.Run(() => SendRoomStateToPeer(message.Sender));
+			return;
+		}
+
+		if (message.Type == MessageType.Heartbeat)
+		{
+			if (PeerIdByInboundEndpoint.TryGetValue(endpoint, out var peerId))
+			{
+				_heartbeatMonitor.RecordHeartbeat(peerId);
+			}
+			return;
+		}
+
+		if (message.Type == MessageType.Text && PeerIdByInboundEndpoint.TryGetValue(endpoint, out var sourceId) &&
+		    InboundPeersByEndpoint.TryGetValue(endpoint, out peer))
+		{
+			var decryptedMessage = peer.DecryptMessage(message);
+			if (decryptedMessage != null)
+			{
+				HandlePeerMessage(decryptedMessage);
 			}
 		}
 	}
 
-	/// <summary>
-	///     Sends a message with the specified text.
-	/// </summary>
-	private static void SendMessage(string text)
+    // If two clients discover each other at the same time, use peer ID to decide who
+    // initiates the connection
+	private static void ResolveDuplicateConnection(string peerId, Client? client, string? inboundEndpoint)
 	{
-		_client!.Send(new Message
-			{Content = text, Sender = _client!._username, Type = MessageType.Text, Timestamp = DateTime.Now});
-	}
-
-	//added in sprint 2:
-
-	/// <summary>
-	///     Creates a new chat room with a specific name.
-	/// </summary>
-	private static void CreateRoom(string roomName)
-	{
-		_client!.Send(new Message
+		var preferOutbound = string.CompareOrdinal(_peerDiscovery.LocalPeerId, peerId) < 0;
+		if (preferOutbound && inboundEndpoint != null)
 		{
-			Content = "create", Sender = _client!._username, Type = MessageType.Instruction, Timestamp = DateTime.Now,
-			RoomName = roomName
-		});
-	}
-
-	/// <summary>
-	///     Adds a new user to a chat room.
-	/// </summary>
-	private static void AddToRoom(string roomName, string endpoint)
-	{
-		_client!.Send(new Message
+			InboundEndpointsByPeerId.TryRemove(peerId, out _);
+			PeerIdByInboundEndpoint.TryRemove(inboundEndpoint, out _);
+			_server.Disconnect(inboundEndpoint);
+		}
+		else if (!preferOutbound && client != null)
 		{
-			Content = "join", Sender = _client!._username, Type = MessageType.Instruction, Timestamp = DateTime.Now,
-			RoomName = roomName
-		});
+			OutboundClients.TryRemove(peerId, out _);
+			PeerIdByClient.TryRemove(client, out _);
+			client.Disconnect();
+		}
 	}
 
-	/// <summary>
-	///     Removes a user from a chat room.
-	/// </summary>
-	private static void RemoveFromRoom(string roomName, string endpoint)
+	private static void HandlePeerMessage(Message message)
 	{
-		_client!.Send(new Message
+		if (message.Type == MessageType.Instruction)
 		{
-			Content = "leave", Sender = _client!._username, Type = MessageType.Instruction, Timestamp = DateTime.Now,
-			RoomName = roomName
-		});
-	}
+			ApplyRoomInstruction(message.Sender, message);
+			return;
+		}
 
-	/// <summary>
-	///     Lists all active chat rooms.
-	/// </summary>
-	private static void ListRooms()
-	{
-		_client!.Send(new Message
+		if (message.Type != MessageType.Text)
 		{
-			Content = "list rooms", Sender = _client!._username, Type = MessageType.Instruction,
-			Timestamp = DateTime.Now
-		});
-	}
+			return;
+		}
 
-	/// <summary>
-	///     Lists all members in a chat room.
-	/// </summary>
-	private static void ListMembers(string roomName)
-	{
-		_client!.Send(new Message
+		if (!string.IsNullOrWhiteSpace(message.TargetPeerId))
 		{
-			Content = "list room members", Sender = _client!._username, Type = MessageType.Instruction,
-			Timestamp = DateTime.Now, RoomName = roomName
-		});
-	}
-
-	/// <summary>
-	///     Sends a message to the specified room.
-	/// </summary>
-	private static async Task SendToRoom(string roomName, string text)
-	{
-		await _client!.SendToRoom(roomName,
-			new Message
+			if (message.TargetPeerId == _peerDiscovery.LocalPeerId)
 			{
-				Content = text, Sender = _client!._username, Type = MessageType.Text, Timestamp = DateTime.Now,
-				RoomName = roomName
-			});
-	}
-
-	/// <summary>
-	///     Sends a message to the specified peer.
-	/// </summary>
-	private static async Task SendToPeer(string peerName, string text)
-	{
-		_client!.SendTo(peerName,
-			new Message
+				_messageHistory.SaveMessage(message);
+				_consoleUI.DisplayMessage(message);
+			}
+			else
 			{
-				Content = text, Sender = _client!._username, Type = MessageType.Text, Timestamp = DateTime.Now
-			});
-	}
+				return;
+			}
+			return;
+		}
 
-	/// <summary>
-	///     Broadcasts a message to all clients.
-	/// </summary>
-	private static void Broadcast(Message message)
-	{
-		if (_client!.IsConnected)
+		if (!string.IsNullOrEmpty(message.RoomName))
 		{
-			_client.Broadcast(message);
+			if (message.OriginPeerId != null && Rooms.TryGetValue(message.RoomName, out var members) &&
+			    members.ContainsKey(_peerDiscovery.LocalPeerId) && members.ContainsKey(message.OriginPeerId))
+			{
+				_messageHistory.SaveMessage(message);
+				_consoleUI.DisplayMessage(message);
+			}
 		}
 		else
 		{
-			Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
+			_messageHistory.SaveMessage(message);
+			_consoleUI.DisplayMessage(message);
+		}
+
+	}
+
+	private static void SendBroadcast(Message message)
+	{
+		message.Sender = _username;
+		_messageHistory.SaveMessage(message);
+		SendToAllPeers(message);
+	}
+
+	private static void SendDirect(string peerId, string text)
+	{
+		var message = new Message
+		{
+			Sender = _username,
+			Content = text,
+			Type = MessageType.Text,
+			TargetPeerId = peerId,
+			Timestamp = DateTime.Now
+		};
+		_messageHistory.SaveMessage(message);
+		SendToPeer(peerId, message);
+	}
+
+	private static byte[] LoadOrCreateHistoryKey()
+	{
+		if (File.Exists(keyFile))
+		{
+			return File.ReadAllBytes(keyFile);
+		}
+
+		var key = AesEncryption.GenerateKey();
+		try
+		{
+			using var stream = new FileStream(keyFile, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+			stream.Write(key);
+		}
+		catch (IOException) when (File.Exists(keyFile))
+		{
+			return File.ReadAllBytes(keyFile);
+		}
+
+		if (OperatingSystem.IsLinux())
+		{
+			File.SetUnixFileMode(keyFile, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+		}
+
+		return key;
+	}
+
+	private static void SendRoomInstruction(string action, string roomName)
+	{
+		if (action != "create" && !Rooms.ContainsKey(roomName))
+		{
+			_consoleUI.DisplaySystem($"Room '{roomName}' does not exist.");
+			return;
+		}
+		if (action == "leave" && (!Rooms.TryGetValue(roomName, out var members) || !members.ContainsKey(_peerDiscovery.LocalPeerId)))
+		{
+			_consoleUI.DisplaySystem($"You are not in room '{roomName}'.");
+			return;
+		}
+
+		var message = new Message
+		{
+			Sender = _peerDiscovery.LocalPeerId,
+			Content = action,
+			RoomName = roomName,
+			Type = MessageType.Instruction,
+			Timestamp = DateTime.Now
+		};
+		ApplyRoomInstruction(_peerDiscovery.LocalPeerId, message);
+		SendToAllPeers(message);
+	}
+
+	private static void ApplyRoomInstruction(string peerId, Message message)
+	{
+		if (string.IsNullOrWhiteSpace(message.RoomName))
+		{
+			return;
+		}
+
+		switch (message.Content)
+		{
+			case "create":
+				Rooms.GetOrAdd(message.RoomName, _ => new ConcurrentDictionary<string, byte>());
+				break;
+			case "join":
+				if (Rooms.TryGetValue(message.RoomName, out var roomMembers))
+				{
+					roomMembers.TryAdd(peerId, 0);
+				}
+				break;
+			case "leave":
+				if (Rooms.TryGetValue(message.RoomName, out roomMembers))
+				{
+					roomMembers.TryRemove(peerId, out _);
+				}
+				break;
 		}
 	}
+
+	private static void SendRoomMessage(string roomName, string text)
+	{
+		if (!Rooms.TryGetValue(roomName, out var members))
+		{
+			if (OutboundClients.ContainsKey(roomName) || InboundEndpointsByPeerId.ContainsKey(roomName))
+			{
+				SendDirect(roomName, text);
+				return;
+			}
+
+			_consoleUI.DisplaySystem($"Room '{roomName}' does not exist.");
+			return;
+		}
+
+		if (!members.ContainsKey(_peerDiscovery.LocalPeerId))
+		{
+			_consoleUI.DisplaySystem($"Join room '{roomName}' before sending a room message.");
+			return;
+		}
+
+		var message = new Message
+		{
+			Sender = _username,
+			Content = text,
+			RoomName = roomName,
+			OriginPeerId = _peerDiscovery.LocalPeerId,
+			Type = MessageType.Text,
+			Timestamp = DateTime.Now
+		};
+		SendBroadcast(message);
+	}
+
+	private static void ListRooms()
+	{
+		var rooms = Rooms.Keys.OrderBy(roomName => roomName).ToList();
+		Console.WriteLine(rooms.Count == 0 ? "No rooms." : string.Join(", ", rooms));
+	}
+
+	private static void ListRoomMembers(string roomName)
+	{
+		if (!Rooms.TryGetValue(roomName, out var members))
+		{
+			_consoleUI.DisplaySystem($"Room '{roomName}' does not exist.");
+			return;
+		}
+
+		Console.WriteLine($"{roomName}: {string.Join(", ", members.Keys.OrderBy(peerId => peerId))}");
+	}
+
+	private static void SendRoomStateToPeer(string peerId)
+	{
+		foreach (var room in Rooms)
+		{
+			SendToPeer(peerId, new Message
+			{
+				Sender = _peerDiscovery.LocalPeerId,
+					Content = "create",
+				RoomName = room.Key,
+				Type = MessageType.Instruction,
+				Timestamp = DateTime.Now
+			});
+
+			foreach (var memberId in room.Value.Keys)
+			{
+				SendToPeer(peerId, new Message
+				{
+					Sender = memberId,
+					Content = "join",
+					RoomName = room.Key,
+					Type = MessageType.Instruction,
+					Timestamp = DateTime.Now
+				});
+			}
+		}
+	}
+
+	private static void SendToAllPeers(Message message)
+	{
+		var peerIds = OutboundClients.Keys.Concat(InboundEndpointsByPeerId.Keys).Distinct().ToList();
+		foreach (var peerId in peerIds)
+		{
+			SendToPeer(peerId, message);
+		}
+	}
+
+	private static void SendToPeer(string peerId, Message message)
+	{
+		if (OutboundClients.TryGetValue(peerId, out var client) && client.IsConnected)
+		{
+			client.SendTo(peerId, message);
+			return;
+		}
+
+		if (InboundEndpointsByPeerId.TryGetValue(peerId, out var endpoint) &&
+		    InboundPeersByEndpoint.TryGetValue(endpoint, out var peer))
+		{
+			_server.SendTo(endpoint, peer.EncryptMessage(message));
+			return;
+		}
+
+		_consoleUI.DisplaySystem($"Peer {peerId} is not connected.");
+	}
+
+    // For peers that connected to us
+    // Removes the disconnected peer from our records
+    // tell heartbeat monitor to stop monitoring them as well
+	private static void HandleInboundDisconnect(string endpoint)
+	{
+		InboundPeersByEndpoint.TryRemove(endpoint, out _);
+		if (!PeerIdByInboundEndpoint.TryRemove(endpoint, out var peerId))
+		{
+			return;
+		}
+
+		InboundEndpointsByPeerId.TryRemove(peerId, out _);
+		if (!OutboundClients.TryGetValue(peerId, out var client) || !client.IsConnected)
+		{
+			_heartbeatMonitor.StopMonitoring(peerId);
+			_peerDiscovery.RemovePeer(peerId);
+		}
+		_consoleUI.DisplaySystem($"Peer {peerId} disconnected.");
+	}
+
+    // For peers that we connected to
+    // Removes it from our records
+	private static void HandleOutboundDisconnect(Client client, string endpoint)
+	{
+		if (!PeerIdByClient.TryRemove(client, out var peerId))
+		{
+			return;
+		}
+
+		OutboundClients.TryRemove(new KeyValuePair<string, Client>(peerId, client));
+		if (!InboundEndpointsByPeerId.ContainsKey(peerId))
+		{
+			_heartbeatMonitor.StopMonitoring(peerId);
+			_peerDiscovery.RemovePeer(peerId);
+		}
+		_consoleUI.DisplaySystem($"Peer {peerId} disconnected.");
+	}
+
+    // For either inbound or outbound peers
+    // Disconnect from the lost peer gracefully by calling Disconnect and removing them
+    // from our records
+	private static void HandlePeerLost(PeerInfo peerInfo)
+	{
+		if (OutboundClients.TryRemove(peerInfo.Id, out var client))
+		{
+			PeerIdByClient.TryRemove(client, out _);
+			client.Disconnect();
+		}
+
+		if (InboundEndpointsByPeerId.TryRemove(peerInfo.Id, out var endpoint))
+		{
+			PeerIdByInboundEndpoint.TryRemove(endpoint, out _);
+			_server.Disconnect(endpoint);
+		}
+	}
+
+    //send heartbeats periodically
+	private static void StartHeartbeatLoop()
+	{
+		_heartbeatLoopCancellation = new CancellationTokenSource();
+		var token = _heartbeatLoopCancellation.Token;
+		_ = Task.Run(async () =>
+		{
+			while (!token.IsCancellationRequested)
+			{
+				await Task.Delay(_heartbeatMonitor.HeartbeatInterval, token);
+				var heartbeat = new Message
+				{
+					Sender = _peerDiscovery.LocalPeerId,
+					Type = MessageType.Heartbeat,
+					Timestamp = DateTime.Now
+				};
+				foreach (var peerId in OutboundClients.Keys.Concat(InboundEndpointsByPeerId.Keys).Distinct())
+				{
+					SendToPeer(peerId, heartbeat);
+				}
+			}
+		}, token);
+	}
+
+    //List every peer we know, both inbound and outbound
+	private static void ShowPeers()
+	{
+		var peers = _peerDiscovery.GetKnownPeers().ToList();
+		if (peers.Count == 0)
+		{
+			Console.WriteLine("No known peers.");
+			return;
+		}
+
+		foreach (var peer in peers)
+		{
+			var connected = OutboundClients.TryGetValue(peer.Id, out var client) && client.IsConnected ||
+			                InboundEndpointsByPeerId.ContainsKey(peer.Id);
+			Console.WriteLine($"{peer.Id} {peer.Address}:{peer.Port} ({(connected ? "connected" : "known")})");
+		}
+	}
+
 }

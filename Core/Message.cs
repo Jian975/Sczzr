@@ -48,6 +48,7 @@ public class Message
 
 	// Sprint 2-3: Target peer for directed/routed messages (/msg @peer)
 	public string? TargetPeerId { get; set; }
+	public string? OriginPeerId { get; set; }
 
 	// Sprint 2+: Which chat room this message belongs to, if any (/msg #room).
 	// Null/empty means it's not a room message (e.g. a direct message, or a
