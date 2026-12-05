@@ -62,7 +62,6 @@ public class Peer
 	private byte[]? _peerPublicKey;
 	private byte[]? _sessionKey;
 	private string _localPeerId = string.Empty;
-	private readonly TaskCompletionSource<bool> _sessionKeyReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
 	public Peer(PeerInfo peerInfo, PeerDiscovery? peerDiscovery = null, HeartbeatMonitor? heartbeatMonitor = null)
 	{
@@ -154,22 +153,15 @@ public class Peer
 		};
 	}
 
-	public void CompleteSessionKeyExchange()
-	{
-		_sessionKeyReady.TrySetResult(true);
-	}
-
 	public void ReceiveSessionKey(byte[] encryptedSessionKey)
 	{
 		_keyExchange!.ReceivePublicKey(_peerPublicKey!);
 		_keyExchange.ReceiveEncryptedSessionKey(encryptedSessionKey);
 		_sessionKey = _keyExchange.SessionKey;
-		_sessionKeyReady.TrySetResult(true);
 	}
 
 	public Message EncryptMessage(Message message)
 	{
-		_sessionKeyReady.Task.GetAwaiter().GetResult();
 		var aesEncryption = new AesEncryption(_sessionKey!);
 		var encryptedContent = aesEncryption.Encrypt(JsonSerializer.Serialize(message));
 		return new Message

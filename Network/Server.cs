@@ -144,7 +144,8 @@ public class Server
 				string roomName = message?.RoomName ?? "";
 				MessageType? messageType = message?.Type;;
 
-				if (!string.IsNullOrEmpty(roomName) && roomName != "" && !_rooms.ContainsKey(roomName) && messageType == MessageType.Text)
+				if (!string.IsNullOrEmpty(roomName) && roomName != "" && !_rooms.ContainsKey(roomName) &&
+				    messageType == MessageType.Text && message?.EncryptedContent == null)
 				{
 					Console.WriteLine($"Received message for non-existent room '{roomName}' from {endpoint}");
 					continue; // skip processing this message
@@ -181,14 +182,14 @@ public class Server
 	/// <summary>
 	///     Removes a client from the list and cleans up.
 	/// </summary>
-	private void DisconnectClient(TcpClient client, string endpoint)
+	private void DisconnectClient(TcpClient client, string? endpoint = null)
 	{
 		// vvv remove client from the clients list
 		var removed = false;
 
 		lock (_clientsLock)
 		{
-			if (_clients.TryGetValue(endpoint, out var currentClient))
+			if (endpoint != null && _clients.TryGetValue(endpoint, out var currentClient))
 			{
 				removed = _clients.Remove(endpoint);
 			}
@@ -196,7 +197,7 @@ public class Server
 
 		client.Close();
 
-		if (removed)
+		if (removed && endpoint != null)
 		{
 			OnClientDisconnected?.Invoke(endpoint);
 		}
@@ -276,6 +277,14 @@ public class Server
 			// vvv writing all bytes to the client
 			stream.Write(lengthBytes, 0, lengthBytes.Length);
 			stream.Write(payload, 0, payload.Length);
+		}
+		catch (IOException)
+		{
+			DisconnectClient(client);
+		}
+		catch (ObjectDisposedException)
+		{
+			DisconnectClient(client);
 		}
 		catch (Exception exception)
 		{
