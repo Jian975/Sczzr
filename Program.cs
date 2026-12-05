@@ -52,6 +52,7 @@ internal class Program
 		_peerDiscovery = new PeerDiscovery();
 		_heartbeatMonitor = new HeartbeatMonitor();
 		_reconnectionPolicy = new ReconnectionPolicy();
+		_messageHistory = new MessageHistory(LoadOrCreateHistoryKey());
 
 		_server.OnClientConnected += endpoint =>
 		{
@@ -235,10 +236,14 @@ internal class Program
 		}
 
 		var client = new Client { _username = _peerDiscovery.LocalPeerId };
-		if (!isBootstrap && !OutboundClients.TryAdd(peerInfo.Id, client))
+		if (!string.IsNullOrEmpty(peerInfo.Id) && !OutboundClients.TryAdd(peerInfo.Id, client))
 		{
 			return;
 		}
+		// if (!isBootstrap && !OutboundClients.TryAdd(peerInfo.Id, client))
+		// {
+		// 	return;
+		// }
 
 		client.OnDisconnected += endpoint => HandleOutboundDisconnect(client, endpoint);
 		client.OnMessageReceived += message => HandleOutboundMessage(client, message);
@@ -282,7 +287,13 @@ internal class Program
 
 		if (PeerIdByClient.TryGetValue(client, out var sourcePeerId))
 		{
-			HandlePeerMessage(sourcePeerId, message);
+			if (message.Type == MessageType.Heartbeat)
+			{
+				_heartbeatMonitor.RecordHeartbeat(sourcePeerId);
+				return;
+			}
+
+			HandlePeerMessage(message);
 		}
 	}
 
@@ -315,15 +326,23 @@ internal class Program
 
 			PeerIdByInboundEndpoint[endpoint] = message.Sender;
 			InboundEndpointsByPeerId[message.Sender] = endpoint;
+			_peerDiscovery.ProcessPeerListMessage(message, remoteEndpoint.Address);
+
+			var discoveredPeer = _peerDiscovery.GetKnownPeers().FirstOrDefault(p => p.Id == message.Sender);
+			int actualListenPort = discoveredPeer?.Port > 0 ? discoveredPeer.Port : remoteEndpoint.Port;
+
+			
 			if (InboundPeersByEndpoint.TryGetValue(endpoint, out peer))
 			{
 				peer.Id = message.Sender;
 				peer.Address = remoteEndpoint.Address;
-				peer.Port = remoteEndpoint.Port;
+				//peer.Port = remoteEndpoint.Port;
+				peer.Port = actualListenPort;
+				//_consoleUI.DisplaySystem($"{remoteEndpoint.Port}:{actualListenPort}");
 			}
 			_heartbeatMonitor.StartMonitoring(message.Sender);
 			ResolveDuplicateConnection(message.Sender, null, endpoint);
-			_peerDiscovery.ProcessPeerListMessage(message, remoteEndpoint.Address);
+			///_peerDiscovery.ProcessPeerListMessage(message, remoteEndpoint.Address);
 			_ = Task.Run(() => SendRoomStateToPeer(message.Sender));
 			return;
 		}
@@ -343,13 +362,27 @@ internal class Program
 			var decryptedMessage = peer.DecryptMessage(message);
 			if (decryptedMessage != null)
 			{
-				HandlePeerMessage(sourceId, decryptedMessage);
+				HandlePeerMessage(decryptedMessage);
 			}
 		}
 	}
 
 	private static void ResolveDuplicateConnection(string peerId, Client? client, string? inboundEndpoint)
 	{
+		if (client == null)
+		{
+			OutboundClients.TryGetValue(peerId, out client);
+		}
+
+		if (inboundEndpoint == null)
+		{
+			InboundEndpointsByPeerId.TryGetValue(peerId, out inboundEndpoint);
+		}
+
+		if (client == null || !client.IsConnected || inboundEndpoint == null)
+		{
+			return;
+		}
 		var preferOutbound = string.CompareOrdinal(_peerDiscovery.LocalPeerId, peerId) < 0;
 		if (preferOutbound && inboundEndpoint != null)
 		{
@@ -365,23 +398,11 @@ internal class Program
 		}
 	}
 
-	private static void HandlePeerMessage(string sourcePeerId, Message message)
+	private static void HandlePeerMessage(Message message)
 	{
-		if (message.Type == MessageType.Heartbeat)
-		{
-			_heartbeatMonitor.RecordHeartbeat(sourcePeerId);
-			return;
-		}
-
-		if (!SeenMessages.TryAdd(message.Id, 0))
-		{
-			return;
-		}
-
 		if (message.Type == MessageType.Instruction)
 		{
 			ApplyRoomInstruction(message.Sender, message);
-			ForwardToPeers(message, sourcePeerId);
 			return;
 		}
 
@@ -399,7 +420,7 @@ internal class Program
 			}
 			else
 			{
-				SendToPeer(message.TargetPeerId, message);
+				return;
 			}
 			return;
 		}
@@ -419,19 +440,13 @@ internal class Program
 			_consoleUI.DisplayMessage(message);
 		}
 
-		ForwardToPeers(message, sourcePeerId);
 	}
 
 	private static void SendBroadcast(Message message)
 	{
-		if (!SeenMessages.TryAdd(message.Id, 0))
-		{
-			return;
-		}
-
 		message.Sender = _username;
 		_messageHistory.SaveMessage(message);
-		ForwardToPeers(message, null);
+		SendToAllPeers(message);
 	}
 
 	private static void SendDirect(string peerId, string text)
@@ -444,7 +459,6 @@ internal class Program
 			TargetPeerId = peerId,
 			Timestamp = DateTime.Now
 		};
-		SeenMessages.TryAdd(message.Id, 0);
 		_messageHistory.SaveMessage(message);
 		SendToPeer(peerId, message);
 	}
@@ -496,9 +510,8 @@ internal class Program
 			Type = MessageType.Instruction,
 			Timestamp = DateTime.Now
 		};
-		SeenMessages.TryAdd(message.Id, 0);
 		ApplyRoomInstruction(_peerDiscovery.LocalPeerId, message);
-		ForwardToPeers(message, null);
+		SendToAllPeers(message);
 	}
 
 	private static void ApplyRoomInstruction(string peerId, Message message)
@@ -608,15 +621,12 @@ internal class Program
 		}
 	}
 
-	private static void ForwardToPeers(Message message, string? excludedPeerId)
+	private static void SendToAllPeers(Message message)
 	{
 		var peerIds = OutboundClients.Keys.Concat(InboundEndpointsByPeerId.Keys).Distinct().ToList();
 		foreach (var peerId in peerIds)
 		{
-			if (peerId != excludedPeerId)
-			{
-				SendToPeer(peerId, message);
-			}
+			SendToPeer(peerId, message);
 		}
 	}
 
@@ -624,14 +634,22 @@ internal class Program
 	{
 		if (OutboundClients.TryGetValue(peerId, out var client) && client.IsConnected)
 		{
-			client.SendTo(peerId, message);
+			if (message.Type == MessageType.Text)
+			{
+				client.SendTo(peerId, message);
+			}
+			else
+			{
+				client.Send(message);
+			}
 			return;
 		}
 
 		if (InboundEndpointsByPeerId.TryGetValue(peerId, out var endpoint) &&
-		    InboundPeersByEndpoint.TryGetValue(endpoint, out var peer))
+			InboundPeersByEndpoint.TryGetValue(endpoint, out var peer))
 		{
-			_server.SendTo(endpoint, peer.EncryptMessage(message));
+			var payload = message.Type == MessageType.Text ? peer.EncryptMessage(message) : message;
+			_server.SendTo(endpoint, payload);
 			return;
 		}
 
@@ -653,6 +671,8 @@ internal class Program
 			_peerDiscovery.RemovePeer(peerId);
 		}
 		_consoleUI.DisplaySystem($"Peer {peerId} disconnected.");
+
+		
 	}
 
 	private static void HandleOutboundDisconnect(Client client, string endpoint)
@@ -688,13 +708,9 @@ internal class Program
 
 	private static async Task HandleConnectionFailed(string peerId)
 	{
-		//_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats. Attempting to reconnect...");
-		_heartbeatMonitor.OnConnectionFailed += async (peerId) =>
-		{
-			_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats.");
+		_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats.");
 
 			var peerInfo = _peerDiscovery.GetKnownPeers().FirstOrDefault(p => p.Id == peerId);
-
 			HandlePeerLost(peerInfo ?? new PeerInfo { Id = peerId });
 
 			if (peerInfo == null || string.IsNullOrWhiteSpace(peerInfo.Address) || peerInfo.Port <= 0)
@@ -703,12 +719,17 @@ internal class Program
 				return;
 			}
 
-			const int maxAttempts = 5;
-			await _reconnectionPolicy.TryReconnect(new Peer(peerInfo, _peerDiscovery, _heartbeatMonitor));
+			bool reconnected = await _reconnectionPolicy.TryReconnect(peerId, async () =>
+			{
+				await ConnectToPeerAsync(peerInfo, isBootstrap: true);
+				await Task.Delay(150);
+				return OutboundClients.TryGetValue(peerId, out var c) && c.IsConnected;
+			});
 
-			_consoleUI.DisplaySystem($"Failed to reconnect to {peerId} after {maxAttempts} attempts.");
-			_peerDiscovery.RemovePeer(peerId);
-		};
+			if (!reconnected)
+			{
+				_peerDiscovery.RemovePeer(peerId);
+			}
 
 	}
 
