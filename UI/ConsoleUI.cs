@@ -48,7 +48,7 @@ public class ConsoleUI
 	public void ShowHelp()
 	{
 		DisplaySystem(
-			"Hello! Here is a handy list of our commands:\n  /listen <port>        - Start listening for connections\n  /connect <ip> <port>  - Connect to a server\n  /username <name>      - Change your username\n  /create <room>        - Creates a room\n  /join <room>          - Joins a room\n  /leave <room>         - Leaves a room\n  /rooms                - List available rooms\n  /msg <room> <msg>	  - Send a message to a room\n  /msg @<peer> <msg>\t  - Send a direct message to a peer (outside any room)\n  /peers                - List known peers\n  /history              - View message history\n  /quit                 - Exit\n  /exit                 - Exit\n  /help                 - Show available commands");
+			"Hello! Here is a handy list of our commands:\n  /listen <port>        - Start listening for connections\n  /connect <ip> <port>  - Connect to a server\n  /username <name>      - Change your username\n  /create <room>        - Creates a room\n  /join <room>          - Joins a room\n  /leave <room>         - Leaves a room\n  /rooms                - List available rooms\n  /msg #<room> <msg>	  - Send a message to a room\n  /msg @<peer> <msg>\t  - Send a direct message to a peer (outside any room)\n  /peers                - List known peers\n  /history              - View message history\n  /quit                 - Exit\n  /exit                 - Exit\n  /help                 - Show available commands");
 		// throw new NotImplementedException("Implement ShowHelp()");
 	}
 
@@ -181,16 +181,16 @@ public class ConsoleUI
 							res.CommandType = CommandType.MessagePeer;
 							res.Args = [parts[1].Substring(1), string.Join(" ", parts.Skip(2))];
 						}
-						else
+						else if(parts[1][0] == '#')
 						{
 							res.CommandType = CommandType.MessageRoom;
-							res.Args = [parts[1], string.Join(" ", parts.Skip(2))];
+							res.Args = [parts[1].Substring(1), string.Join(" ", parts.Skip(2))];
 						}
 					}
 					else
 					{
 						res.CommandType = CommandType.Unknown;
-						DisplaySystem("The /msg command takes at least 2 arguments: room name and message");
+						DisplaySystem("The /msg command takes at least 2 arguments: peer/room name and message");
 					}
 
 					break;
