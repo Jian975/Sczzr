@@ -340,13 +340,22 @@ internal class Program
 					case CommandType.MessageRoom:
 						if (_client!.IsConnected)
 						{
-							SendToRoom(inputCmd.Args![0], inputCmd.Args![1]);
+							await SendToRoom(inputCmd.Args![0], inputCmd.Args![1]);
 						}
 						else
 						{
 							Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
 						}
-
+						break;
+					case CommandType.MessagePeer:
+						if (_client!.IsConnected)
+						{
+							await SendToPeer(inputCmd.Args![0], inputCmd.Args![1]);
+						}
+						else
+						{
+							Console.WriteLine("Not connected to a server. Use /connect <ip> <port> to connect.");
+						}
 						break;
 					case CommandType.Unknown:
 					default:
@@ -505,13 +514,25 @@ internal class Program
 	/// <summary>
 	///     Sends a message to the specified room.
 	/// </summary>
-	private static void SendToRoom(string roomName, string text)
+	private static async Task SendToRoom(string roomName, string text)
 	{
-		_client!.SendToRoom(roomName,
+		await _client!.SendToRoom(roomName,
 			new Message
 			{
 				Content = text, Sender = _client!._username, Type = MessageType.Text, Timestamp = DateTime.Now,
 				RoomName = roomName
+			});
+	}
+
+	/// <summary>
+	///     Sends a message to the specified peer.
+	/// </summary>
+	private static async Task SendToPeer(string peerName, string text)
+	{
+		_client!.SendTo(peerName,
+			new Message
+			{
+				Content = text, Sender = _client!._username, Type = MessageType.Text, Timestamp = DateTime.Now
 			});
 	}
 
