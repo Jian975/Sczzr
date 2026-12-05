@@ -24,6 +24,7 @@ internal class Program
 	private static ConsoleUI _consoleUI = null!;
 	private static PeerDiscovery _peerDiscovery = null!;
 	private static HeartbeatMonitor _heartbeatMonitor = null!;
+	private static ReconnectionPolicy _reconnectionPolicy = null!;
 	private static readonly ConcurrentDictionary<string, Client> OutboundClients = new();
 	private static readonly ConcurrentDictionary<Client, string> PeerIdByClient = new();
 	private static readonly ConcurrentDictionary<string, string> InboundEndpointsByPeerId = new();
@@ -46,6 +47,7 @@ internal class Program
 		_consoleUI = new ConsoleUI();
 		_peerDiscovery = new PeerDiscovery();
 		_heartbeatMonitor = new HeartbeatMonitor();
+		_reconnectionPolicy = new ReconnectionPolicy();
 
 		_server.OnClientConnected += endpoint =>
 		{
@@ -64,11 +66,7 @@ internal class Program
 
 		_peerDiscovery.OnPeerDiscovered += peer => _ = ConnectToPeerAsync(peer);
 		_peerDiscovery.OnPeerLost += HandlePeerLost;
-		_heartbeatMonitor.OnConnectionFailed += peerId =>
-		{
-			_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats.");
-			_peerDiscovery.RemovePeer(peerId);
-		};
+		_heartbeatMonitor.OnConnectionFailed += async (peerId) => await HandleConnectionFailed(peerId);
 		_heartbeatMonitor.Start();
 		StartHeartbeatLoop();
 
@@ -647,6 +645,32 @@ internal class Program
 			PeerIdByInboundEndpoint.TryRemove(endpoint, out _);
 			_server.Disconnect(endpoint);
 		}
+	}
+
+	private static async Task HandleConnectionFailed(string peerId)
+	{
+		//_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats. Attempting to reconnect...");
+		_heartbeatMonitor.OnConnectionFailed += async (peerId) =>
+		{
+			_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats.");
+
+			var peerInfo = _peerDiscovery.GetKnownPeers().FirstOrDefault(p => p.Id == peerId);
+
+			HandlePeerLost(peerInfo ?? new PeerInfo { Id = peerId });
+
+			if (peerInfo == null || string.IsNullOrWhiteSpace(peerInfo.Address) || peerInfo.Port <= 0)
+			{
+				_peerDiscovery.RemovePeer(peerId);
+				return;
+			}
+
+			const int maxAttempts = 5;
+			await _reconnectionPolicy.TryReconnect(new Peer(peerInfo, _peerDiscovery, _heartbeatMonitor));
+
+			_consoleUI.DisplaySystem($"Failed to reconnect to {peerId} after {maxAttempts} attempts.");
+			_peerDiscovery.RemovePeer(peerId);
+		};
+
 	}
 
 	private static void StartHeartbeatLoop()
