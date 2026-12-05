@@ -622,7 +622,7 @@ internal class Program
 		Console.WriteLine($"{roomName}: {string.Join(", ", members.Keys.OrderBy(peerId => peerId))}");
 	}
 
-    //For propaganding room information
+    //For propagating room information
     //Tells each peer we know to create this room and add the right people to it
 	private static void SendRoomStateToPeer(string peerId)
 	{
