@@ -37,6 +37,8 @@ internal class Program
 	private static CancellationTokenSource? _heartbeatLoopCancellation;
 	private static string _username = "User";
 	private const string keyFile = "message_history.key";//stores AES key for encrypted chat history
+	private static volatile bool _isShuttingDown;
+	private static readonly ConcurrentDictionary<string, byte> ReconnectingPeers = new();
 
 
     /// <summary>
@@ -198,6 +200,7 @@ internal class Program
 			}
 		}
 
+		_isShuttingDown = true;
 		_heartbeatLoopCancellation?.Cancel();
 		_heartbeatMonitor.Stop();
 		foreach (var client in OutboundClients.Values.Distinct())
@@ -215,7 +218,7 @@ internal class Program
 
 	private static async Task ConnectToPeerAsync(PeerInfo peerInfo, bool isBootstrap = false)
 	{
-		if (!_server.IsListening || string.IsNullOrWhiteSpace(peerInfo.Address))
+		if (!_server.IsListening || peerInfo.Port is <= 0 or > 65535 || string.IsNullOrWhiteSpace(peerInfo.Address))
 		{
 			return;
 		}
@@ -406,6 +409,7 @@ internal class Program
 		{
 			InboundEndpointsByPeerId.TryRemove(peerId, out _);
 			PeerIdByInboundEndpoint.TryRemove(inboundEndpoint, out _);
+			InboundPeersByEndpoint.TryRemove(inboundEndpoint, out _);
 			_server.Disconnect(inboundEndpoint);
 		}
 		else if (!preferOutbound && client != null)
@@ -539,7 +543,8 @@ internal class Program
 		switch (message.Content)
 		{
 			case "create":
-				Rooms.GetOrAdd(message.RoomName, _ => new ConcurrentDictionary<string, byte>());
+				var createdRoom = Rooms.GetOrAdd(message.RoomName, _ => new ConcurrentDictionary<string, byte>());
+				createdRoom.TryAdd(peerId, 0);
 				break;
 			case "join":
 				if (Rooms.TryGetValue(message.RoomName, out var roomMembers))
@@ -683,14 +688,12 @@ internal class Program
 		}
 
 		InboundEndpointsByPeerId.TryRemove(peerId, out _);
-		if (!OutboundClients.TryGetValue(peerId, out var client) || !client.IsConnected)
-		{
-			_heartbeatMonitor.StopMonitoring(peerId);
-			_peerDiscovery.RemovePeer(peerId);
-		}
+		_heartbeatMonitor.StopMonitoring(peerId);
 		_consoleUI.DisplaySystem($"Peer {peerId} disconnected.");
-
-		
+		if (!_isShuttingDown)
+		{
+			_ = HandleConnectionFailed(peerId);
+		}
 	}
 
     // For peers that we connected to
@@ -703,12 +706,12 @@ internal class Program
 		}
 
 		OutboundClients.TryRemove(new KeyValuePair<string, Client>(peerId, client));
-		if (!InboundEndpointsByPeerId.ContainsKey(peerId))
-		{
-			_heartbeatMonitor.StopMonitoring(peerId);
-			_peerDiscovery.RemovePeer(peerId);
-		}
+		_heartbeatMonitor.StopMonitoring(peerId);
 		_consoleUI.DisplaySystem($"Peer {peerId} disconnected.");
+		if (!_isShuttingDown)
+		{
+			_ = HandleConnectionFailed(peerId);
+		}
 	}
 
     // For either inbound or outbound peers
@@ -731,12 +734,20 @@ internal class Program
 
 	private static async Task HandleConnectionFailed(string peerId)
 	{
-		_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats.");
+		if (_isShuttingDown || !ReconnectingPeers.TryAdd(peerId, 0))
+		{
+			return;
+		}
 
+		try
+		{
+			_consoleUI.DisplaySystem($"Peer {peerId} missed heartbeats.");
 			var peerInfo = _peerDiscovery.GetKnownPeers().FirstOrDefault(p => p.Id == peerId);
 			HandlePeerLost(peerInfo ?? new PeerInfo { Id = peerId });
 
-			if (peerInfo == null || string.IsNullOrWhiteSpace(peerInfo.Address) || peerInfo.Port <= 0)
+			if (peerInfo == null ||
+			    string.IsNullOrWhiteSpace(peerInfo.Address) ||
+			    peerInfo.Port is <= 0 or > 65535)
 			{
 				_peerDiscovery.RemovePeer(peerId);
 				return;
@@ -746,14 +757,19 @@ internal class Program
 			{
 				await ConnectToPeerAsync(peerInfo, isBootstrap: true);
 				await Task.Delay(150);
-				return OutboundClients.TryGetValue(peerId, out var c) && c.IsConnected;
+				return (OutboundClients.TryGetValue(peerId, out var c) && c.IsConnected) ||
+				       InboundEndpointsByPeerId.ContainsKey(peerId);
 			});
 
 			if (!reconnected)
 			{
 				_peerDiscovery.RemovePeer(peerId);
 			}
-
+		}
+		finally
+		{
+			ReconnectingPeers.TryRemove(peerId, out _);
+		}
 	}
 
     //send heartbeats periodically
