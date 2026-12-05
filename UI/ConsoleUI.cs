@@ -48,7 +48,7 @@ public class ConsoleUI
 	public void ShowHelp()
 	{
 		DisplaySystem(
-			"Hello! Here is a handy list of our commands:\n  /listen <port>        - Start listening for connections\n  /connect <ip> <port>  - Connect to a server\n  /username <name>      - Change your username\n  /create <room>        - Creates a room\n  /join <room>          - Joins a room\n  /leave <room>         - Leaves a room\n  /rooms                - List available rooms\n  /msg <room> <msg>	  - Send a message to a room\n  /msg <peer> <msg>	  - Send a direct message to a peer (outside any room)\n  /peers                - List known peers\n  /history              - View message history\n  /quit                 - Exit\n  /exit                 - Exit\n  /help                 - Show available commands");
+			"Commands:\n  /listen <port>        - Listen for peer connections\n  /connect <ip> <port>  - Connect to a peer\n  /username <name>      - Change your username\n  /create <room>        - Create a room\n  /join <room>          - Join a room\n  /leave <room>         - Leave a room\n  /rooms                - List rooms\n  /members <room>       - List room members\n  /msg <room> <message> - Send a room message\n  /msg <peer-id> <msg>  - Send a direct message\n  /peers                - List known peers\n  /history              - View message history\n  /quit                 - Exit\n  /help                 - Show available commands");
 		// throw new NotImplementedException("Implement ShowHelp()");
 	}
 
@@ -172,6 +172,19 @@ public class ConsoleUI
 					break;
 				case "/rooms":
 					res.CommandType = CommandType.Rooms;
+					break;
+				case "/members":
+					if (parts.Length == 2)
+					{
+						res.CommandType = CommandType.RoomMembers;
+						res.Args = [parts[1]];
+					}
+					else
+					{
+						res.CommandType = CommandType.Unknown;
+						DisplaySystem("The /members command takes 1 argument: room name");
+					}
+
 					break;
 				case "/msg":
 					if (parts.Length >= 3)

@@ -99,6 +99,10 @@ public class Server
 				OnClientConnected?.Invoke(endpoint); // fire the event
 				_ = ReceiveFromClientAsync(client, endpoint); // start listening to the client
 			}
+			catch (OperationCanceledException)
+			{
+				break;
+			}
 			catch (ObjectDisposedException)
 			{
 				break;
@@ -162,6 +166,7 @@ public class Server
 			}
 		}
 		catch (OperationCanceledException) { }
+		catch (ObjectDisposedException) { }
 		catch (IOException) { }
 		catch (Exception exception)
 		{
@@ -179,14 +184,22 @@ public class Server
 	private void DisconnectClient(TcpClient client, string endpoint)
 	{
 		// vvv remove client from the clients list
+		var removed = false;
+
 		lock (_clientsLock)
 		{
-			_clients.Remove(endpoint);
+			if (_clients.TryGetValue(endpoint, out var currentClient))
+			{
+				removed = _clients.Remove(endpoint);
+			}
 		}
 
 		client.Close();
 
-		OnClientDisconnected?.Invoke(endpoint); // fire event
+		if (removed)
+		{
+			OnClientDisconnected?.Invoke(endpoint);
+		}
 	}
 
 	/// <summary>
@@ -221,10 +234,10 @@ public class Server
 	public void SendTo(string endpoint, Message message)
 	{
 		// vvv getting the client at this endpoint, or ignoring it if it already disconnected
-		TcpClient client;
+		TcpClient? client;
 		lock (_clientsLock)
 		{
-			if (!_clients.TryGetValue(endpoint, out client))
+			if (!_clients.TryGetValue(endpoint, out client) || client == null)
 			{
 				return;
 			}
@@ -232,6 +245,23 @@ public class Server
 
 		var (lengthBytes, payload) = MessageUtils.MessageToBytes(message);
 		AttemptToSendMessage(client, lengthBytes, payload);
+	}
+
+	/// <summary>
+	///     Disconnect one inbound connection by its remote endpoint.
+	/// </summary>
+	public void Disconnect(string endpoint)
+	{
+		TcpClient? client;
+		lock (_clientsLock)
+		{
+			_clients.TryGetValue(endpoint, out client);
+		}
+
+		if (client != null)
+		{
+			DisconnectClient(client, endpoint);
+		}
 	}
 
 	/// <summary>

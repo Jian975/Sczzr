@@ -42,6 +42,7 @@ public class Client
 	private string _serverEndpoint = "";
 
 	private readonly ConcurrentDictionary<string, byte[]>? _sessionKeys = new(); //peer private aes keys
+	private TaskCompletionSource<bool> _sessionKeyReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 	private NetworkStream? _stream;
 
 	private bool _userListReceived;
@@ -74,6 +75,10 @@ public class Client
 	{
 		try
 		{
+			_sessionKeyReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			_sessionKeys!.Clear();
+			_peerPublicKeys!.Clear();
+
 			// Create a CancellationTokenSource and a new TcpClient
 			_cancellationTokenSource = new CancellationTokenSource(); //TimeSpan.FromSeconds(5)
 			_client = new TcpClient();
@@ -176,6 +181,11 @@ public class Client
 					if (message.Sender != "Server")
 					{
 						_peerPublicKeys!.TryAdd(message.Sender, message.PublicKey!);
+						if (string.CompareOrdinal(_username, message.Sender) < 0 &&
+						    !_sessionKeys!.ContainsKey(message.Sender))
+						{
+							SendEncryptedSessionKey(message.Sender);
+						}
 					}
 					else
 					{
@@ -267,6 +277,7 @@ public class Client
 		}
 		finally
 		{
+			_sessionKeyReady.TrySetCanceled();
 			//fire the OnDisconnected event
 			OnDisconnected?.Invoke(_serverEndpoint);
 		}
@@ -299,6 +310,7 @@ public class Client
 		};
 
 		Send(sessionKeyMessage);
+		_sessionKeyReady.TrySetResult(true);
 	}
 
 	/// <summary>
@@ -317,6 +329,7 @@ public class Client
 		_keyExchange!.ReceivePublicKey(peerPublicKey); // convert the key from bytes
 		_keyExchange!.ReceiveEncryptedSessionKey(encryptedSessionKey); // get the encrypted AES key
 		_sessionKeys!.TryAdd(username, _keyExchange!.SessionKey!); // store this AES key
+		_sessionKeyReady.TrySetResult(true);
 	}
 
 	/// <summary>
@@ -362,14 +375,13 @@ public class Client
 		{
 			try
 			{
-				if (!_sessionKeys!.ContainsKey(username)) // checks if we already have an AES key with this user
+				if (!_sessionKeys!.TryGetValue(username, out var sessionKey) || sessionKey == null)
 				{
-					SendEncryptedSessionKey(username); // if no AES key, do key exchange
+					_sessionKeyReady.Task.GetAwaiter().GetResult();
+					_sessionKeys.TryGetValue(username, out sessionKey);
 				}
 
-				// vvv retrieve AES session key
-				byte[]? sessionKey;
-				if (!_sessionKeys!.TryGetValue(username, out sessionKey) || sessionKey == null)
+				if (sessionKey == null)
 				{
 					Console.WriteLine("{Client.cs SendTo} Session key not found for " + username);
 					return;
@@ -486,6 +498,7 @@ public class Client
 	/// </summary>
 	public void Disconnect()
 	{
+		_sessionKeyReady.TrySetCanceled();
 		_cancellationTokenSource?.Cancel();
 		_cancellationTokenSource = null;
 		_stream?.Close();
