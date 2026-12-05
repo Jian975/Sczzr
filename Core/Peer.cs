@@ -112,6 +112,7 @@ public class Peer
 	public int ReconnectAttempts { get; set; }
 	public DateTime? LastReconnectAttempt { get; set; }
 
+	//Keygen
 	public void InitializeSecurity(string localPeerId)
 	{
 		_localPeerId = localPeerId;
@@ -122,6 +123,7 @@ public class Peer
 		_messageSigner = new MessageSigner(_rsa);
 	}
 
+	//Message containing our pubkey
 	public Message BuildPublicKeyMessage()
 	{
 		return new Message
@@ -133,6 +135,7 @@ public class Peer
 		};
 	}
 
+	//Set this peer's public key
 	public void SetPeerPublicKey(byte[] publicKey)
 	{
 		_peerPublicKey = publicKey;
@@ -189,7 +192,6 @@ public class Peer
 		return JsonSerializer.Deserialize<Message>(plaintext);
 	}
 
-    //Connect to this peer (creates tcpclient)
 	public async Task ConnectAsync() {
 		if (IsConnected) {
 			return;

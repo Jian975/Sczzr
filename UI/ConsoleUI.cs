@@ -48,7 +48,7 @@ public class ConsoleUI
 	public void ShowHelp()
 	{
 		DisplaySystem(
-			"Commands:\n  /listen <port>        - Listen for peer connections\n  /connect <ip> <port>  - Connect to a peer\n  /username <name>      - Change your username\n  /create <room>        - Create a room\n  /join <room>          - Join a room\n  /leave <room>         - Leave a room\n  /rooms                - List rooms\n  /members <room>       - List room members\n  /msg <room> <message> - Send a room message\n  /msg <peer-id> <msg>  - Send a direct message\n  /peers                - List known peers\n  /history              - View message history\n  /quit                 - Exit\n  /help                 - Show available commands");
+			"Commands:\n  /listen <port>        - Listen for peer connections\n  /connect <ip> <port>  - Connect to a peer\n  /username <name>      - Change your username\n  /create <room>        - Create an empty room\n  /join <room>          - Join a room\n  /leave <room>         - Leave a room\n  /rooms                - List rooms\n  /members <room>       - List room members\n  /msg <room> <message> - Send a room message\n  /msg <peer-id> <msg>  - Send a direct message\n  /peers                - List known peers\n  /history              - View message history\n  /quit                 - Exit\n  /help                 - Show available commands");
 		// throw new NotImplementedException("Implement ShowHelp()");
 	}
 
