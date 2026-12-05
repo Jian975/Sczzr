@@ -287,7 +287,6 @@ internal class Program
 			if (string.CompareOrdinal(_peerDiscovery.LocalPeerId, message.Sender) < 0)
 			{
 				_server.SendTo(endpoint, peer.CreateSessionKeyMessage());
-				peer.CompleteSessionKeyExchange();
 			}
 			return;
 		}

@@ -144,7 +144,8 @@ public class Server
 				string roomName = message?.RoomName ?? "";
 				MessageType? messageType = message?.Type;;
 
-				if (!string.IsNullOrEmpty(roomName) && roomName != "" && !_rooms.ContainsKey(roomName) && messageType == MessageType.Text)
+				if (!string.IsNullOrEmpty(roomName) && roomName != "" && !_rooms.ContainsKey(roomName) &&
+				    messageType == MessageType.Text && message?.EncryptedContent == null)
 				{
 					Console.WriteLine($"Received message for non-existent room '{roomName}' from {endpoint}");
 					continue; // skip processing this message
